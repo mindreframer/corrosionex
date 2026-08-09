@@ -22,3 +22,7 @@ erl_crash.dump
 # Ignore package tarball (built via "mix hex.build").
 corrosionex-*.tar
 
+# Native source-build outputs are recreated deterministically.
+/native/corrosionex_native/target/
+/priv/native/
+

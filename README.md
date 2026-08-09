@@ -1,21 +1,35 @@
 # Corrosionex
 
-**TODO: Add description**
+Corrosionex embeds Corrosion's eventually consistent CR-SQLite replication engine in an Elixir application through Rustler. One BEAM OS process owns SQLite, SWIM membership, QUIC replication, broadcast dissemination, and anti-entropy—there is no Corrosion executable, Port, HTTP API, PostgreSQL listener, or admin socket.
+
+> **0.1.0 is under roadmap implementation.** The current foundation exposes only native boundary smoke calls. Replica and SQL APIs are enabled after their lifecycle invariants are complete.
+
+## Consistency and ownership
+
+A successful mutation is locally committed and immediately readable on that replica. It does not acknowledge receipt by another node. Reads may be stale, writes can be lost if an origin disappears before dissemination, and healthy reachable replicas converge according to the pinned CR-SQLite cell-conflict rules. Corrosionex is suitable for available metadata, not consensus, leases, financial ledgers, global uniqueness, or linearizable reads.
+
+Database files are engine-owned. Never open a running Corrosionex database with Ecto, Exqlite, `sqlite3`, or another writable SQLite connection. Every write must use Corrosion's timestamp/bookkeeping/commit/broadcast path.
 
 ## Installation
 
-If [available in Hex](https://hex.pm/docs/publish), the package can be installed
-by adding `corrosionex` to your list of dependencies in `mix.exs`:
-
 ```elixir
 def deps do
-  [
-    {:corrosionex, "~> 0.1.0"}
-  ]
+  [{:corrosionex, "~> 0.1.0"}]
 end
 ```
 
-Documentation can be generated with [ExDoc](https://github.com/elixir-lang/ex_doc)
-and published on [HexDocs](https://hexdocs.pm). Once published, the docs can
-be found at <https://hexdocs.pm/corrosionex>.
+Supported release targets are GNU Linux x86-64, GNU Linux ARM64, and Apple Silicon macOS. See [native safety](docs/native-safety.md), [provenance](docs/provenance.md), and [security](SECURITY.md).
 
+## Development
+
+The authoritative gate is:
+
+```sh
+bin/qa_check.sh
+```
+
+Rust 1.89.0 is pinned. Builds use only package-owned source and artifacts.
+
+## Deferred in 0.1.0
+
+Ecto, callback transactions, subscriptions, HTTP/PostgreSQL/admin APIs, a Port backend, destructive online migrations, quorum acknowledgement, and causal/linearizable reads are intentionally absent.

@@ -2,13 +2,13 @@
 
 ## Progress
 
-- [ ] Phase 1.1: Define public node, config, value, result, commit, error, diagnostics, consistency, and deferred boundaries.
-- [ ] Phase 1.2: Bootstrap the pinned Rustler crate with success, translated-error, and panic-containment smoke tests.
-- [ ] Phase 1.3: Pin Corrosion provenance, licenses, supported targets, source strategy, and embedding-only change policy.
-- [ ] Phase 1.4: Establish owner-thread, Tokio, scheduling, bounds, cancellation, panic, process-safety, and shutdown rules.
-- [ ] Phase 1.5: Create executable `bin/qa_check.sh` with deterministic Elixir, Rust, source-audit, and clean-path stages.
-- [ ] Phase 1.6: Add isolated path/endpoint/resource/child-BEAM test foundations and the required ADRs.
-- [ ] Phase 1.7: Pass the epic gate, verify every Epic 1 criterion, and prepare the focused commit.
+- [x] Phase 1.1: Define public node, config, value, result, commit, error, diagnostics, consistency, and deferred boundaries.
+- [x] Phase 1.2: Bootstrap the pinned Rustler crate with success, translated-error, and panic-containment smoke tests.
+- [x] Phase 1.3: Pin Corrosion provenance, licenses, supported targets, source strategy, and embedding-only change policy.
+- [x] Phase 1.4: Establish owner-thread, Tokio, scheduling, bounds, cancellation, panic, process-safety, and shutdown rules.
+- [x] Phase 1.5: Create executable `bin/qa_check.sh` with deterministic Elixir, Rust, source-audit, and clean-path stages.
+- [x] Phase 1.6: Add isolated path/endpoint/resource/child-BEAM test foundations and the required ADRs.
+- [x] Phase 1.7: Pass the epic gate, verify every Epic 1 criterion, and prepare the focused commit.
 
 ## Implementation Steps
 
@@ -22,23 +22,23 @@
 
 ## Test Isolation Checklist
 
-- [ ] Every filesystem fixture owns a unique temporary directory with deterministic cleanup.
-- [ ] Endpoint helpers do not share hard-coded ports between concurrently running tests.
-- [ ] Native smoke tests retain no runtime thread, socket, SQLite handle, or resource after completion.
-- [ ] Panic-containment checks cannot terminate the main test BEAM.
-- [ ] Clean-copy checks ignore build caches and require no sibling checkout or network service.
-- [ ] Default tests use no credentials, external services, or execution-order assumptions.
-- [ ] Resource checks use counters/barriers rather than arbitrary sleeps.
+- [x] Every filesystem fixture owns a unique temporary directory with deterministic cleanup.
+- [x] Endpoint helpers do not share hard-coded ports between concurrently running tests.
+- [x] Native smoke tests retain no runtime thread, socket, SQLite handle, or resource after completion.
+- [x] Panic-containment checks cannot terminate the main test BEAM.
+- [x] Clean-copy checks ignore build caches and require no sibling checkout or network service.
+- [x] Default tests use no credentials, external services, or execution-order assumptions.
+- [x] Resource checks use counters/barriers rather than arbitrary sleeps.
 
 ## Quality Gate
 
-- [ ] Public and embedded-safety contracts are documented and internally consistent.
-- [ ] Native success, translated-error, and panic-containment smoke tests pass.
-- [ ] Provenance, licenses, target matrix, and local-change policy are complete.
-- [ ] `bin/qa_check.sh` is executable, authoritative, and green from the root.
-- [ ] Source/path audits find no process-control violation, secret, or absolute sibling dependency.
-- [ ] No Corrosion agent, SQLite database, listener, or production SQL API exists yet.
-- [ ] Commit title and informative body follow the commit rule.
+- [x] Public and embedded-safety contracts are documented and internally consistent.
+- [x] Native success, translated-error, and panic-containment smoke tests pass.
+- [x] Provenance, licenses, target matrix, and local-change policy are complete.
+- [x] `bin/qa_check.sh` is executable, authoritative, and green from the root.
+- [x] Source/path audits find no process-control violation, secret, or absolute sibling dependency.
+- [x] No Corrosion agent, SQLite database, listener, or production SQL API exists yet.
+- [x] Commit title and informative body follow the commit rule.
 
 ## Commit Rule
 

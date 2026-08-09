@@ -1,28 +1,48 @@
 defmodule Corrosionex.MixProject do
   use Mix.Project
 
+  @version "0.1.0"
+  @source_url "https://github.com/MAGICLOG/corrosionex"
+
   def project do
     [
       app: :corrosionex,
-      version: "0.1.0",
-      elixir: "~> 1.20",
+      version: @version,
+      elixir: "~> 1.17",
       start_permanent: Mix.env() == :prod,
-      deps: deps()
+      deps: deps(),
+      docs: [main: "readme", extras: ["README.md", "CHANGELOG.md", "SECURITY.md"]],
+      description: "Embedded eventually consistent SQLite replicas for Elixir",
+      source_url: @source_url,
+      package: package(),
+      test_coverage: [summary: [threshold: 70]],
+      test_ignore_filters: [&String.starts_with?(&1, "test/support/")]
     ]
   end
 
-  # Run "mix help compile.app" to learn about applications.
   def application do
     [
+      mod: {Corrosionex.Application, []},
       extra_applications: [:logger]
     ]
   end
 
-  # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      # {:dep_from_hexpm, "~> 0.3.0"},
-      # {:dep_from_git, git: "https://github.com/elixir-lang/my_dep.git", tag: "0.1.0"}
+      {:rustler, "~> 0.36.2", runtime: false},
+      {:telemetry, "~> 1.4"},
+      {:ex_doc, "~> 0.40", only: :dev, runtime: false}
+    ]
+  end
+
+  defp package do
+    [
+      licenses: ["Apache-2.0"],
+      links: %{"Source" => @source_url},
+      files:
+        ~w(lib native/corrosionex_native/src native/corrosionex_native/Cargo.toml
+                  native/corrosionex_native/Cargo.lock native/corrosionex_native/rust-toolchain.toml
+                  priv docs LICENSE NOTICE CHANGELOG.md SECURITY.md README.md mix.exs .formatter.exs)
     ]
   end
 end

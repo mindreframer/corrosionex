@@ -1,18 +1,41 @@
 defmodule Corrosionex do
   @moduledoc """
-  Documentation for `Corrosionex`.
+  Embedded, eventually consistent SQLite replicas for Elixir.
+
+  Corrosionex loads Corrosion and CR-SQLite into the BEAM as a NIF. It does not
+  launch an executable, Port, HTTP service, PostgreSQL listener, or admin socket.
+  A successful write is immediately visible locally, but is not a remote
+  acknowledgement. Reads can be stale and healthy reachable peers converge
+  eventually according to the pinned CR-SQLite conflict rules.
+
+  A database opened by Corrosionex is engine-owned. Do not open it through Ecto,
+  Exqlite, `sqlite3`, or any other writable SQLite connection while it is in use.
   """
 
-  @doc """
-  Hello world.
+  alias Corrosionex.Native
 
-  ## Examples
+  @doc false
+  @spec native_smoke() :: {:ok, map()} | {:error, Corrosionex.Error.t()}
+  def native_smoke do
+    case Native.smoke() do
+      {:ok, version} -> {:ok, %{nif: version, backend: :embedded}}
+      {:error, category, message} -> Corrosionex.Error.from_native(category, message)
+    end
+  end
 
-      iex> Corrosionex.hello()
-      :world
+  @doc false
+  @spec native_error() :: {:error, Corrosionex.Error.t()}
+  def native_error do
+    case Native.translated_error() do
+      {:error, category, message} -> Corrosionex.Error.from_native(category, message)
+    end
+  end
 
-  """
-  def hello do
-    :world
+  @doc false
+  @spec native_contained_panic() :: {:error, Corrosionex.Error.t()}
+  def native_contained_panic do
+    case Native.contained_panic() do
+      {:error, category, message} -> Corrosionex.Error.from_native(category, message)
+    end
   end
 end

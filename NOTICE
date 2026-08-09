@@ -1,0 +1,4 @@
+Corrosionex
+Copyright 2026 Corrosionex contributors
+
+This product embeds modified source from Corrosion, Copyright Fly.io, licensed under Apache-2.0, and CR-SQLite native extension artifacts distributed with that source. Complete provenance, modifications, and third-party license inventory are under docs/ and native/vendor/corrosion/.
