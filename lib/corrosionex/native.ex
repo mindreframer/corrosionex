@@ -12,5 +12,17 @@ defmodule Corrosionex.Native do
   def node_open(_config), do: :erlang.nif_error(:nif_not_loaded)
   def node_status(_resource, _timeout_ms), do: :erlang.nif_error(:nif_not_loaded)
   def node_close(_resource), do: :erlang.nif_error(:nif_not_loaded)
+
+  def node_query(_resource, _statement, _timeout_ms, _max_rows, _max_bytes),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  def node_execute(_resource, _statements, _timeout_ms), do: :erlang.nif_error(:nif_not_loaded)
+  def node_apply_schema(_resource, _statements), do: :erlang.nif_error(:nif_not_loaded)
+
+  def node_stream_open(_resource, _owner_pid, _statement, _timeout_ms, _batch_rows, _max_bytes),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  def stream_fetch(_cursor, _timeout_ms), do: :erlang.nif_error(:nif_not_loaded)
+  def stream_close(_cursor), do: :erlang.nif_error(:nif_not_loaded)
   def native_counters, do: :erlang.nif_error(:nif_not_loaded)
 end

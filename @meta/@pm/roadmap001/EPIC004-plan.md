@@ -2,13 +2,13 @@
 
 ## Progress
 
-- [ ] Phase 4.1: Define null/integer/real/text/blob values, parameters, rows, results, commit descriptors, errors, and operation bounds.
-- [ ] Phase 4.2: Implement read-only bounded eager queries through Corrosion's read pool with interruption and timeout behavior.
-- [ ] Phase 4.3: Implement pull-based batched query streams with cursor ownership, early-halt cancellation, and bounded memory.
-- [ ] Phase 4.4: Implement one-statement mutations through Corrosion's broadcastable write path and return local commit descriptors.
-- [ ] Phase 4.5: Implement bounded ordered statement-list transactions with complete rollback and one origin version.
-- [ ] Phase 4.6: Expose additive file/SQL schema application and deterministic Corrosion constraint errors.
-- [ ] Phase 4.7: Pass the epic gate, verify every SQL/write/schema invariant, and prepare the focused commit.
+- [x] Phase 4.1: Define null/integer/real/text/blob values, parameters, rows, results, commit descriptors, errors, and operation bounds.
+- [x] Phase 4.2: Implement read-only bounded eager queries through Corrosion's read pool with interruption and timeout behavior.
+- [x] Phase 4.3: Implement pull-based batched query streams with cursor ownership, early-halt cancellation, and bounded memory.
+- [x] Phase 4.4: Implement one-statement mutations through Corrosion's broadcastable write path and return local commit descriptors.
+- [x] Phase 4.5: Implement bounded ordered statement-list transactions with complete rollback and one origin version.
+- [x] Phase 4.6: Expose additive file/SQL schema application and deterministic Corrosion constraint errors.
+- [x] Phase 4.7: Pass the epic gate, verify every SQL/write/schema invariant, and prepare the focused commit.
 
 ## Implementation Steps
 
@@ -22,23 +22,23 @@
 
 ## Test Isolation Checklist
 
-- [ ] Every SQL test owns one isolated schema and database path.
-- [ ] Value fixtures distinguish UTF-8 text from explicit arbitrary blobs.
-- [ ] Large-query fixtures exceed configured eager/batch limits without excessive test memory.
-- [ ] Cursor lifecycle tests use demand barriers and owner monitors rather than sleeps.
-- [ ] Broadcast assertions use isolated receivers/bookkeepers and account for no-op transactions.
-- [ ] Timeout/close tests confirm SQLite, cursor, pool, and command ownership cleanup.
-- [ ] Schema tests do not mutate shared schema directories or depend on file order.
+- [x] Every SQL test owns one isolated schema and database path.
+- [x] Value fixtures distinguish UTF-8 text from explicit arbitrary blobs.
+- [x] Large-query fixtures exceed configured eager/batch limits without excessive test memory.
+- [x] Cursor lifecycle tests use demand barriers and owner monitors rather than sleeps.
+- [x] Broadcast assertions use isolated receivers/bookkeepers and account for no-op transactions.
+- [x] Timeout/close tests confirm SQLite, cursor, pool, and command ownership cleanup.
+- [x] Schema tests do not mutate shared schema directories or depend on file order.
 
 ## Quality Gate
 
-- [ ] Value/parameter/result/error and all configured-bound tests pass.
-- [ ] Read-only enforcement, eager query, streaming query, interruption, and cleanup tests pass.
-- [ ] Execute and transaction tests prove local visibility, rollback, version, and broadcast semantics.
-- [ ] Additive schema and every documented rejection case pass.
-- [ ] No raw writable handle, Ecto, callback transaction, subscription, or remote-ack API is present.
-- [ ] `bin/qa_check.sh` is green and the diff is limited to Epic 4 scope.
-- [ ] Commit title and informative body follow the commit rule.
+- [x] Value/parameter/result/error and all configured-bound tests pass.
+- [x] Read-only enforcement, eager query, streaming query, interruption, and cleanup tests pass.
+- [x] Execute and transaction tests prove local visibility, rollback, version, and broadcast semantics.
+- [x] Additive schema and every documented rejection case pass.
+- [x] No raw writable handle, Ecto, callback transaction, subscription, or remote-ack API is present.
+- [x] `bin/qa_check.sh` is green and the diff is limited to Epic 4 scope.
+- [x] Commit title and informative body follow the commit rule.
 
 ## Commit Rule
 

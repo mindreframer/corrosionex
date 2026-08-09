@@ -12,7 +12,25 @@ defmodule Corrosionex do
   Exqlite, `sqlite3`, or any other writable SQLite connection while it is in use.
   """
 
-  alias Corrosionex.Native
+  alias Corrosionex.{Native, Node}
+
+  @doc "Runs one bounded read-only SQLite statement on a local replica."
+  defdelegate query(node, sql, params \\ [], options \\ []), to: Node
+
+  @doc "Runs one local broadcastable SQLite mutation."
+  defdelegate execute(node, sql, params \\ [], options \\ []), to: Node
+
+  @doc "Runs a bounded ordered statement list atomically."
+  defdelegate transaction(node, statements, options \\ []), to: Node
+
+  @doc "Creates a bounded pull-based query stream."
+  defdelegate stream(node, sql, params \\ [], options \\ []), to: Node
+
+  @doc "Applies additive Corrosion schema SQL."
+  defdelegate apply_schema(node, schema), to: Node
+
+  @doc "Reloads configured schema files."
+  defdelegate reload_schema(node), to: Node
 
   @doc false
   @spec native_smoke() :: {:ok, map()} | {:error, Corrosionex.Error.t()}

@@ -14,7 +14,7 @@ defmodule Corrosionex.Node do
 
   use GenServer
 
-  alias Corrosionex.{Config, Diagnostics, Error, Native}
+  alias Corrosionex.{Commit, Config, Diagnostics, Error, Native, Result, SQL}
 
   @typedoc "A GenServer name accepted by OTP."
   @type name :: GenServer.name()
@@ -33,6 +33,47 @@ defmodule Corrosionex.Node do
   @spec status(GenServer.server(), timeout()) :: {:ok, Diagnostics.t()} | {:error, Error.t()}
   def status(node, timeout \\ 5_000),
     do: GenServer.call(node, {:status, timeout}, timeout + 1_000)
+
+  @doc "Executes exactly one bounded read-only statement."
+  def query(node, sql, params \\ [], options \\ []) do
+    timeout = Keyword.get(options, :timeout, 5_000)
+    GenServer.call(node, {:query, sql, params, options}, timeout + 1_000)
+  end
+
+  @doc "Executes exactly one mutation through Corrosion's broadcastable write path."
+  def execute(node, sql, params \\ [], options \\ []) do
+    timeout = Keyword.get(options, :timeout, 5_000)
+    GenServer.call(node, {:execute, sql, params, options}, timeout + 1_000)
+  end
+
+  @doc "Executes a bounded ordered statement list in one Corrosion transaction."
+  def transaction(node, statements, options \\ []) do
+    timeout = Keyword.get(options, :timeout, 5_000)
+    GenServer.call(node, {:transaction, statements, options}, timeout + 1_000)
+  end
+
+  @doc "Returns a pull-based bounded stream owned by the calling process."
+  def stream(node, sql, params \\ [], options \\ []) do
+    timeout = Keyword.get(options, :timeout, 5_000)
+
+    with {:ok, cursor} <-
+           GenServer.call(node, {:stream_open, self(), sql, params, options}, timeout + 1_000) do
+      {:ok,
+       Stream.resource(
+         fn -> {cursor, false, timeout} end,
+         &stream_next/1,
+         fn {cursor, _done, _timeout} -> Native.stream_close(cursor) end
+       )}
+    end
+  end
+
+  @doc "Applies additive Corrosion schema SQL."
+  def apply_schema(node, schema) do
+    GenServer.call(node, {:apply_schema, List.wrap(schema)}, 30_000)
+  end
+
+  @doc "Reloads all configured additive schema files."
+  def reload_schema(node), do: GenServer.call(node, :reload_schema, 30_000)
 
   @doc "Returns `:ok` once native shutdown and owner-thread join complete."
   @spec close(GenServer.server(), timeout()) :: :ok | {:error, Error.t()}
@@ -88,6 +129,101 @@ defmodule Corrosionex.Node do
     {:reply, reply, state}
   end
 
+  def handle_call({:query, sql, params, options}, _from, state) do
+    with {:ok, statement} <- SQL.statement(sql, params, state.config),
+         {:ok, max_rows} <- bounded_option(options, :max_rows, state.config.max_rows),
+         {:ok, max_bytes} <- bounded_option(options, :max_bytes, state.config.max_result_bytes),
+         timeout <- operation_timeout(options, state.config),
+         {:ok, native} <-
+           Native.node_query(state.resource, statement, timeout, max_rows, max_bytes) do
+      result = %Result{
+        columns: native.columns,
+        rows: SQL.decode_rows(native.rows),
+        row_count: length(native.rows),
+        bytes: native.bytes,
+        elapsed_us: native.elapsed_us
+      }
+
+      {:reply, {:ok, result}, state}
+    else
+      {:error, {category, message}} -> {:reply, Error.from_native(category, message), state}
+      {:error, %Error{} = error} -> {:reply, {:error, error}, state}
+    end
+  end
+
+  def handle_call({:execute, sql, params, options}, _from, state) do
+    with {:ok, statement} <- SQL.statement(sql, params, state.config) do
+      execute_statements([statement], options, state)
+    else
+      {:error, %Error{} = error} -> {:reply, {:error, error}, state}
+    end
+  end
+
+  def handle_call({:transaction, statements, options}, _from, state) do
+    with {:ok, statements} <- SQL.statements(statements, state.config) do
+      execute_statements(statements, options, state)
+    else
+      {:error, %Error{} = error} -> {:reply, {:error, error}, state}
+    end
+  end
+
+  def handle_call({:stream_open, owner, sql, params, options}, _from, state) do
+    with {:ok, statement} <- SQL.statement(sql, params, state.config),
+         {:ok, batch_rows} <- bounded_option(options, :batch_rows, state.config.stream_batch_rows),
+         {:ok, max_bytes} <- bounded_option(options, :max_bytes, state.config.max_result_bytes),
+         timeout <- operation_timeout(options, state.config),
+         {:ok, cursor} <-
+           Native.node_stream_open(
+             state.resource,
+             owner,
+             statement,
+             timeout,
+             batch_rows,
+             max_bytes
+           ) do
+      {:reply, {:ok, cursor}, state}
+    else
+      {:error, {category, message}} -> {:reply, Error.from_native(category, message), state}
+      {:error, %Error{} = error} -> {:reply, {:error, error}, state}
+    end
+  end
+
+  def handle_call({:apply_schema, statements}, _from, state) do
+    case validate_schema_statements(statements, state.config) do
+      {:ok, statements} ->
+        case Native.node_apply_schema(state.resource, statements) do
+          {:ok, _} -> {:reply, :ok, state}
+          {:error, {category, message}} -> {:reply, Error.from_native(category, message), state}
+        end
+
+      {:error, %Error{} = error} ->
+        {:reply, {:error, error}, state}
+    end
+  end
+
+  def handle_call(:reload_schema, _from, state) do
+    result =
+      Enum.reduce_while(state.config.schema_paths, {:ok, []}, fn path, {:ok, output} ->
+        case File.read(path) do
+          {:ok, sql} ->
+            {:cont, {:ok, [sql | output]}}
+
+          {:error, reason} ->
+            {:halt,
+             {:error,
+              %Error{
+                category: :schema,
+                message: "could not read schema file: #{:file.format_error(reason)}"
+              }}}
+        end
+      end)
+
+    case result do
+      {:ok, statements} -> handle_call({:apply_schema, Enum.reverse(statements)}, nil, state)
+      {:error, error} -> {:reply, {:error, error}, state}
+    end
+  end
+
   def handle_call(:close, _from, %{closed?: true} = state), do: {:stop, :normal, :ok, state}
 
   def handle_call(:close, _from, state) do
@@ -104,6 +240,70 @@ defmodule Corrosionex.Node do
   end
 
   def terminate(_reason, _state), do: :ok
+
+  defp execute_statements(statements, options, state) do
+    timeout = operation_timeout(options, state.config)
+
+    case Native.node_execute(state.resource, statements, timeout) do
+      {:ok, native} ->
+        commit = %Commit{
+          actor_id: native.actor_id,
+          version: native.version,
+          affected_rows: native.affected_rows
+        }
+
+        {:reply, {:ok, commit}, state}
+
+      {:error, {category, message}} ->
+        {:reply, Error.from_native(category, message), state}
+    end
+  end
+
+  defp validate_schema_statements(statements, config) do
+    cond do
+      statements == [] ->
+        {:error, %Error{category: :schema, message: "schema SQL is empty"}}
+
+      length(statements) > config.max_statements ->
+        {:error,
+         %Error{category: :schema, message: "schema statement count exceeds configured limit"}}
+
+      not Enum.all?(statements, &(is_binary(&1) and byte_size(&1) <= config.max_sql_bytes)) ->
+        {:error, %Error{category: :schema, message: "invalid or oversized schema SQL"}}
+
+      true ->
+        {:ok, statements}
+    end
+  end
+
+  defp stream_next({_cursor, true, _timeout} = state), do: {:halt, state}
+
+  defp stream_next({cursor, false, timeout}) do
+    case Native.stream_fetch(cursor, timeout) do
+      {:ok, native} ->
+        rows = SQL.decode_rows(native.rows)
+        state = {cursor, native.done, timeout}
+        if rows == [] and native.done, do: {:halt, state}, else: {rows, state}
+
+      {:error, {category, message}} ->
+        {:error, error} = Error.from_native(category, message)
+        raise error
+    end
+  end
+
+  defp bounded_option(options, key, maximum) do
+    case Keyword.get(options, key, maximum) do
+      value when is_integer(value) and value > 0 and value <= maximum -> {:ok, value}
+      _ -> {:error, %Error{category: :invalid_sql, message: "#{key} exceeds configured limit"}}
+    end
+  end
+
+  defp operation_timeout(options, config) do
+    case Keyword.get(options, :timeout, config.command_timeout) do
+      timeout when is_integer(timeout) and timeout > 0 -> min(timeout, config.command_timeout)
+      _ -> config.command_timeout
+    end
+  end
 
   defp native_open(config) do
     case Native.node_open(config) do

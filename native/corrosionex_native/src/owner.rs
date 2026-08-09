@@ -1,9 +1,9 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
         Arc, Mutex, OnceLock,
     },
@@ -18,12 +18,16 @@ use corro_types::{
 };
 use rustler::{Env, LocalPid, Monitor, NifMap, Resource, ResourceArc};
 
+use crate::sql::{CursorState, NativeBatch, NativeCommit, NativeQueryResult, NativeStatement};
+
 static RESERVATIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static RESOURCES: AtomicUsize = AtomicUsize::new(0);
 static OWNERS: AtomicUsize = AtomicUsize::new(0);
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 static CLOSING: AtomicUsize = AtomicUsize::new(0);
 static FAILED: AtomicUsize = AtomicUsize::new(0);
+static CURSORS: AtomicUsize = AtomicUsize::new(0);
+static NEXT_CURSOR_ID: AtomicU64 = AtomicU64::new(1);
 
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, NifMap)]
@@ -98,6 +102,50 @@ impl Drop for NodeResource {
     }
 }
 
+pub struct CursorResource {
+    command_tx: SyncSender<Command>,
+    id: u64,
+    closed: AtomicBool,
+}
+
+impl Resource for CursorResource {
+    const IMPLEMENTS_DOWN: bool = true;
+
+    fn down<'a>(&'a self, _env: Env<'a>, _pid: LocalPid, _monitor: Monitor) {
+        self.close();
+    }
+}
+
+impl Drop for CursorResource {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl CursorResource {
+    fn close(&self) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            let _ = self.command_tx.try_send(Command::CursorClose(self.id));
+            CURSORS.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    pub fn fetch(&self, timeout: Duration) -> Result<NativeBatch, NativeError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(NativeError::new("closed", "query cursor is closed"));
+        }
+        let (reply, receiver) = mpsc::sync_channel(1);
+        self.command_tx
+            .try_send(Command::CursorFetch { id: self.id, reply })
+            .map_err(command_send_error)?;
+        receive_result(receiver, timeout, "stream fetch")
+    }
+
+    pub fn close_explicit(&self) {
+        self.close();
+    }
+}
+
 impl NodeResource {
     fn request_shutdown(&self) {
         let _ = self.command_tx.try_send(Command::Shutdown(None));
@@ -122,6 +170,91 @@ impl NodeResource {
             })?;
         rx.recv_timeout(timeout)
             .map_err(|_| NativeError::new("timeout", "native status command timed out"))
+    }
+
+    pub fn query(
+        &self,
+        statement: NativeStatement,
+        timeout: Duration,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> Result<NativeQueryResult, NativeError> {
+        let (reply, receiver) = mpsc::sync_channel(1);
+        self.submit(Command::Query {
+            statement,
+            timeout,
+            max_rows,
+            max_bytes,
+            reply,
+        })?;
+        receive_result(receiver, timeout, "query")
+    }
+
+    pub fn execute(
+        &self,
+        statements: Vec<NativeStatement>,
+        timeout: Duration,
+    ) -> Result<NativeCommit, NativeError> {
+        let (reply, receiver) = mpsc::sync_channel(1);
+        self.submit(Command::Execute {
+            statements,
+            timeout,
+            reply,
+        })?;
+        receive_result(receiver, timeout, "execute")
+    }
+
+    pub fn apply_schema(&self, statements: Vec<String>) -> Result<(), NativeError> {
+        let (reply, receiver) = mpsc::sync_channel(1);
+        self.submit(Command::Schema { statements, reply })?;
+        receive_result(receiver, self.shutdown_timeout, "schema")
+    }
+
+    pub fn open_cursor(
+        &self,
+        env: Env<'_>,
+        owner_pid: LocalPid,
+        statement: NativeStatement,
+        timeout: Duration,
+        batch_rows: usize,
+        max_bytes: usize,
+    ) -> Result<ResourceArc<CursorResource>, NativeError> {
+        let id = NEXT_CURSOR_ID.fetch_add(1, Ordering::SeqCst);
+        let (reply, receiver) = mpsc::sync_channel(1);
+        self.submit(Command::CursorOpen {
+            id,
+            state: CursorState {
+                statement,
+                offset: 0,
+                batch_rows,
+                max_bytes,
+                timeout,
+            },
+            reply,
+        })?;
+        receive_result(receiver, timeout, "stream open")?;
+        let resource = ResourceArc::new(CursorResource {
+            command_tx: self.command_tx.clone(),
+            id,
+            closed: AtomicBool::new(false),
+        });
+        CURSORS.fetch_add(1, Ordering::SeqCst);
+        env.monitor(&resource, &owner_pid)
+            .ok_or_else(|| NativeError::new("native", "could not monitor stream owner"))?;
+        Ok(resource)
+    }
+
+    fn submit(&self, command: Command) -> Result<(), NativeError> {
+        self.command_tx
+            .try_send(command)
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => {
+                    NativeError::new("busy", "native command queue is full")
+                }
+                mpsc::TrySendError::Disconnected(_) => {
+                    NativeError::new("closed", "native owner is closed")
+                }
+            })
     }
 
     pub fn close(&self) -> Result<(), NativeError> {
@@ -175,6 +308,25 @@ impl NodeResource {
     }
 }
 
+#[allow(clippy::needless_pass_by_value)]
+fn command_send_error(error: mpsc::TrySendError<Command>) -> NativeError {
+    match error {
+        mpsc::TrySendError::Full(_) => NativeError::new("busy", "native command queue is full"),
+        mpsc::TrySendError::Disconnected(_) => NativeError::new("closed", "native owner is closed"),
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn receive_result<T>(
+    receiver: Receiver<Result<T, NativeError>>,
+    timeout: Duration,
+    operation: &'static str,
+) -> Result<T, NativeError> {
+    receiver
+        .recv_timeout(timeout + Duration::from_millis(100))
+        .map_err(|_| NativeError::new("timeout", format!("native {operation} command timed out")))?
+}
+
 #[derive(Debug, Clone)]
 pub struct NativeError {
     pub category: &'static str,
@@ -182,7 +334,7 @@ pub struct NativeError {
 }
 
 impl NativeError {
-    fn new(category: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(category: &'static str, message: impl Into<String>) -> Self {
         Self {
             category,
             message: message.into(),
@@ -196,6 +348,32 @@ impl NativeError {
 
 enum Command {
     Status(SyncSender<NativeStatus>),
+    Query {
+        statement: NativeStatement,
+        timeout: Duration,
+        max_rows: usize,
+        max_bytes: usize,
+        reply: SyncSender<Result<NativeQueryResult, NativeError>>,
+    },
+    Execute {
+        statements: Vec<NativeStatement>,
+        timeout: Duration,
+        reply: SyncSender<Result<NativeCommit, NativeError>>,
+    },
+    Schema {
+        statements: Vec<String>,
+        reply: SyncSender<Result<(), NativeError>>,
+    },
+    CursorOpen {
+        id: u64,
+        state: CursorState,
+        reply: SyncSender<Result<(), NativeError>>,
+    },
+    CursorFetch {
+        id: u64,
+        reply: SyncSender<Result<NativeBatch, NativeError>>,
+    },
+    CursorClose(u64),
     Shutdown(Option<SyncSender<Result<(), NativeError>>>),
 }
 
@@ -287,7 +465,11 @@ fn open_inner(
     Ok((resource, ready))
 }
 
-#[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
+#[allow(
+    clippy::too_many_lines,
+    clippy::needless_pass_by_value,
+    clippy::option_if_let_else
+)]
 fn owner_main(
     config: NativeConfig,
     db_path: PathBuf,
@@ -359,6 +541,7 @@ fn owner_main(
     }
 
     let mut shutdown_reply = None;
+    let mut cursors: HashMap<u64, CursorState> = HashMap::new();
     loop {
         match command_rx.recv() {
             Ok(Command::Status(reply)) => {
@@ -380,6 +563,105 @@ fn owner_main(
                     let _ = reply.send(snapshot);
                 }
             }
+            Ok(Command::Query {
+                statement,
+                timeout,
+                max_rows,
+                max_bytes,
+                reply,
+            }) => {
+                let result = runtime
+                    .block_on(corro_agent::store::query(
+                        handle.agent(),
+                        statement.into_statement(),
+                        Some(timeout),
+                        max_rows,
+                        max_bytes,
+                    ))
+                    .map(NativeQueryResult::from)
+                    .map_err(|error| NativeError::new("sqlite", error.to_string()));
+                let _ = reply.send(result);
+            }
+            Ok(Command::Execute {
+                statements,
+                timeout,
+                reply,
+            }) => {
+                let statements = statements
+                    .into_iter()
+                    .map(NativeStatement::into_statement)
+                    .collect();
+                let seconds = timeout.as_secs().max(1);
+                let result = runtime
+                    .block_on(corro_agent::store::execute(
+                        handle.agent(),
+                        statements,
+                        Some(seconds),
+                    ))
+                    .map_err(|error| NativeError::new("sqlite", error.to_string()))
+                    .and_then(|result| {
+                        crate::sql::commit(handle.agent().actor_id().to_string(), result)
+                    });
+                let _ = reply.send(result);
+            }
+            Ok(Command::Schema { statements, reply }) => {
+                let result = runtime
+                    .block_on(corro_agent::agent::util::execute_schema(
+                        handle.agent(),
+                        statements,
+                    ))
+                    .map_err(|error| NativeError::new("schema", error.to_string()));
+                let _ = reply.send(result);
+            }
+            Ok(Command::CursorOpen {
+                id,
+                state: cursor,
+                reply,
+            }) => {
+                let probe = cursor_statement(&cursor, 0, 0);
+                let result = runtime
+                    .block_on(corro_agent::store::query(
+                        handle.agent(),
+                        probe.into_statement(),
+                        Some(cursor.timeout),
+                        1,
+                        cursor.max_bytes,
+                    ))
+                    .map(|_| {
+                        cursors.insert(id, cursor);
+                    })
+                    .map_err(|error| NativeError::new("sqlite", error.to_string()));
+                let _ = reply.send(result);
+            }
+            Ok(Command::CursorFetch { id, reply }) => {
+                let result = match cursors.get(&id) {
+                    None => Err(NativeError::new("closed", "query cursor is closed")),
+                    Some(cursor) => {
+                        let statement = cursor_statement(cursor, cursor.batch_rows, cursor.offset);
+                        runtime
+                            .block_on(corro_agent::store::query(
+                                handle.agent(),
+                                statement.into_statement(),
+                                Some(cursor.timeout),
+                                cursor.batch_rows,
+                                cursor.max_bytes,
+                            ))
+                            .map(|result| NativeBatch::from_query(result, cursor.batch_rows))
+                            .map_err(|error| NativeError::new("sqlite", error.to_string()))
+                    }
+                };
+                if let Ok(batch) = &result {
+                    if batch.done {
+                        cursors.remove(&id);
+                    } else if let Some(cursor) = cursors.get_mut(&id) {
+                        cursor.offset = cursor.offset.saturating_add(batch.rows.len());
+                    }
+                }
+                let _ = reply.send(result);
+            }
+            Ok(Command::CursorClose(id)) => {
+                cursors.remove(&id);
+            }
             Ok(Command::Shutdown(reply)) => {
                 shutdown_reply = reply;
                 break;
@@ -388,6 +670,7 @@ fn owner_main(
         }
     }
 
+    cursors.clear();
     RUNNING.fetch_sub(1, Ordering::SeqCst);
     CLOSING.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut shared) = state.lock() {
@@ -410,6 +693,16 @@ fn owner_main(
     OWNERS.fetch_sub(1, Ordering::SeqCst);
     if let Some(reply) = shutdown_reply {
         let _ = reply.send(shutdown_result);
+    }
+}
+
+fn cursor_statement(cursor: &CursorState, limit: usize, offset: usize) -> NativeStatement {
+    NativeStatement {
+        sql: format!(
+            "SELECT * FROM ({}) AS __corrosionex_stream LIMIT {limit} OFFSET {offset}",
+            cursor.statement.sql
+        ),
+        params: cursor.statement.params.clone(),
     }
 }
 
@@ -581,6 +874,7 @@ pub struct Counters {
     pub running: usize,
     pub closing: usize,
     pub failed_startups: usize,
+    pub cursors: usize,
     pub reservations: usize,
 }
 
@@ -591,6 +885,7 @@ pub fn counters() -> Counters {
         running: RUNNING.load(Ordering::SeqCst),
         closing: CLOSING.load(Ordering::SeqCst),
         failed_startups: FAILED.load(Ordering::SeqCst),
+        cursors: CURSORS.load(Ordering::SeqCst),
         reservations: reservations().lock().map_or(0, |guard| guard.len()),
     }
 }
