@@ -39,10 +39,10 @@ defmodule Corrosionex.MixProject do
     [
       licenses: ["Apache-2.0"],
       links: %{"Source" => @source_url},
-      files:
-        ~w(lib native/corrosionex_native/src native/corrosionex_native/Cargo.toml
+      files: ~w(lib native/corrosionex_native/src native/corrosionex_native/Cargo.toml
                   native/corrosionex_native/Cargo.lock native/corrosionex_native/rust-toolchain.toml
-                  priv docs LICENSE NOTICE CHANGELOG.md SECURITY.md README.md mix.exs .formatter.exs)
+                  native/vendor/corrosion priv docs LICENSE NOTICE CHANGELOG.md SECURITY.md README.md
+                  mix.exs .formatter.exs)
     ]
   end
 end

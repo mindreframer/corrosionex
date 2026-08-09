@@ -1,0 +1,596 @@
+use std::{
+    collections::HashSet,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+        Arc, Mutex, OnceLock,
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+use corro_agent::embedded::EmbeddedHandle;
+use corro_types::{
+    actor::MemberId,
+    config::{Config, TlsClientConfig, TlsConfig},
+};
+use rustler::{Env, LocalPid, Monitor, NifMap, Resource, ResourceArc};
+
+static RESERVATIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static RESOURCES: AtomicUsize = AtomicUsize::new(0);
+static OWNERS: AtomicUsize = AtomicUsize::new(0);
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+static CLOSING: AtomicUsize = AtomicUsize::new(0);
+static FAILED: AtomicUsize = AtomicUsize::new(0);
+
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, NifMap)]
+pub struct NativeConfig {
+    pub path: String,
+    pub bind: String,
+    pub advertise: Option<String>,
+    pub bootstrap: Vec<String>,
+    pub schema_paths: Vec<String>,
+    pub cache_size_kib: i64,
+    pub command_queue: usize,
+    pub startup_timeout_ms: u64,
+    pub shutdown_timeout_ms: u64,
+    pub trusted_overlay: bool,
+    pub member_id: Option<u16>,
+    pub max_mtu: Option<u16>,
+    pub disable_gso: bool,
+    pub compression: bool,
+    pub tls_cert_file: Option<String>,
+    pub tls_key_file: Option<String>,
+    pub tls_ca_file: Option<String>,
+    pub tls_insecure: bool,
+    pub tls_client_cert_file: Option<String>,
+    pub tls_client_key_file: Option<String>,
+}
+
+#[derive(Clone, Debug, NifMap)]
+pub struct Ready {
+    pub actor_id: String,
+    pub peer_address: String,
+    pub owner_threads: usize,
+    pub tokio_worker_threads: usize,
+}
+
+#[derive(Clone, Debug, NifMap)]
+pub struct NativeStatus {
+    pub state: String,
+    pub actor_id: Option<String>,
+    pub peer_address: Option<String>,
+    pub fatal: Option<String>,
+    pub queue_capacity: usize,
+}
+
+#[derive(Clone, Debug)]
+struct SharedState {
+    lifecycle: String,
+    actor_id: Option<String>,
+    peer_address: Option<String>,
+    fatal: Option<String>,
+}
+
+pub struct NodeResource {
+    command_tx: SyncSender<Command>,
+    state: Arc<Mutex<SharedState>>,
+    join: Mutex<Option<JoinHandle<()>>>,
+    shutdown_timeout: Duration,
+}
+
+impl Resource for NodeResource {
+    const IMPLEMENTS_DOWN: bool = true;
+
+    fn down<'a>(&'a self, _env: Env<'a>, _pid: LocalPid, _monitor: Monitor) {
+        self.request_shutdown();
+    }
+}
+
+impl Drop for NodeResource {
+    fn drop(&mut self) {
+        self.request_shutdown();
+        let _ = self.join.lock().map(|mut join| join.take());
+        RESOURCES.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl NodeResource {
+    fn request_shutdown(&self) {
+        let _ = self.command_tx.try_send(Command::Shutdown(None));
+        if let Ok(mut state) = self.state.lock() {
+            if state.lifecycle == "ready" {
+                state.lifecycle = "closing".into();
+            }
+        }
+    }
+
+    pub fn status(&self, timeout: Duration) -> Result<NativeStatus, NativeError> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.command_tx
+            .try_send(Command::Status(tx))
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => {
+                    NativeError::new("busy", "native command queue is full")
+                }
+                mpsc::TrySendError::Disconnected(_) => {
+                    NativeError::new("closed", "native owner is closed")
+                }
+            })?;
+        rx.recv_timeout(timeout)
+            .map_err(|_| NativeError::new("timeout", "native status command timed out"))
+    }
+
+    pub fn close(&self) -> Result<(), NativeError> {
+        let lifecycle = self
+            .state
+            .lock()
+            .map_err(|_| NativeError::new("fatal", "native lifecycle lock poisoned"))?
+            .lifecycle
+            .clone();
+        if lifecycle == "closed" {
+            return Ok(());
+        }
+        if lifecycle == "unrecoverable" {
+            return Err(NativeError::new(
+                "unrecoverable",
+                "native owner previously exceeded its shutdown bound",
+            ));
+        }
+
+        let (tx, rx) = mpsc::sync_channel(1);
+        match self.command_tx.try_send(Command::Shutdown(Some(tx))) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                return Err(NativeError::new("busy", "native command queue is full"));
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => return Ok(()),
+        }
+
+        let Ok(result) = rx.recv_timeout(self.shutdown_timeout) else {
+            if let Ok(mut state) = self.state.lock() {
+                state.lifecycle = "unrecoverable".into();
+                state.fatal = Some("native shutdown deadline exceeded".into());
+            }
+            return Err(NativeError::new(
+                "unrecoverable",
+                "native shutdown deadline exceeded",
+            ));
+        };
+        result?;
+
+        let join = self
+            .join
+            .lock()
+            .map_err(|_| NativeError::new("fatal", "native join lock poisoned"))?
+            .take();
+        if let Some(join) = join {
+            join.join()
+                .map_err(|_| NativeError::new("fatal", "native owner thread panicked"))?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NativeError {
+    pub category: &'static str,
+    pub message: String,
+}
+
+impl NativeError {
+    fn new(category: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            category,
+            message: message.into(),
+        }
+    }
+
+    pub fn tuple(self) -> (String, String) {
+        (self.category.into(), self.message)
+    }
+}
+
+enum Command {
+    Status(SyncSender<NativeStatus>),
+    Shutdown(Option<SyncSender<Result<(), NativeError>>>),
+}
+
+struct ReservationGuard {
+    keys: Vec<String>,
+}
+
+impl Drop for ReservationGuard {
+    fn drop(&mut self) {
+        if let Ok(mut reservations) = reservations().lock() {
+            for key in &self.keys {
+                reservations.remove(key);
+            }
+        }
+    }
+}
+
+pub fn open(
+    env: Env<'_>,
+    config: NativeConfig,
+) -> Result<(ResourceArc<NodeResource>, Ready), (String, String)> {
+    open_inner(env, config).map_err(NativeError::tuple)
+}
+
+fn open_inner(
+    env: Env<'_>,
+    config: NativeConfig,
+) -> Result<(ResourceArc<NodeResource>, Ready), NativeError> {
+    validate_config(&config)?;
+    let db_path = canonical_database_path(&config.path)?;
+    let bind: SocketAddr = config
+        .bind
+        .parse()
+        .map_err(|_| NativeError::new("invalid_config", "invalid peer bind address"))?;
+    let mut keys = vec![format!("path:{}", db_path.display())];
+    if bind.port() != 0 {
+        keys.push(format!("bind:{bind}"));
+    }
+    reserve(&keys)?;
+    let guard = ReservationGuard { keys };
+
+    let queue_capacity = config.command_queue;
+    let shutdown_timeout = Duration::from_millis(config.shutdown_timeout_ms);
+    let startup_timeout = Duration::from_millis(config.startup_timeout_ms);
+    let (command_tx, command_rx) = mpsc::sync_channel(queue_capacity);
+    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+    let state = Arc::new(Mutex::new(SharedState {
+        lifecycle: "starting".into(),
+        actor_id: None,
+        peer_address: None,
+        fatal: None,
+    }));
+    let thread_state = Arc::clone(&state);
+    let thread_name = format!(
+        "corrosionex-{}",
+        db_path.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let join = thread::Builder::new()
+        .name(thread_name)
+        .spawn(move || owner_main(config, db_path, command_rx, ready_tx, thread_state, guard))
+        .map_err(|error| {
+            NativeError::new("native", format!("could not start native owner: {error}"))
+        })?;
+
+    let ready = match ready_rx.recv_timeout(startup_timeout) {
+        Ok(Ok(ready)) => ready,
+        Ok(Err(error)) => {
+            let _ = join.join();
+            return Err(error);
+        }
+        Err(_) => {
+            drop(command_tx);
+            return Err(NativeError::new(
+                "timeout",
+                "native startup deadline exceeded",
+            ));
+        }
+    };
+
+    let resource = ResourceArc::new(NodeResource {
+        command_tx,
+        state,
+        join: Mutex::new(Some(join)),
+        shutdown_timeout,
+    });
+    RESOURCES.fetch_add(1, Ordering::SeqCst);
+    env.monitor(&resource, &env.pid())
+        .ok_or_else(|| NativeError::new("native", "could not monitor Elixir owner"))?;
+    Ok((resource, ready))
+}
+
+#[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
+fn owner_main(
+    config: NativeConfig,
+    db_path: PathBuf,
+    command_rx: Receiver<Command>,
+    ready_tx: SyncSender<Result<Ready, NativeError>>,
+    state: Arc<Mutex<SharedState>>,
+    _reservation: ReservationGuard,
+) {
+    OWNERS.fetch_add(1, Ordering::SeqCst);
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            FAILED.fetch_add(1, Ordering::SeqCst);
+            let _ = ready_tx.send(Err(NativeError::new(
+                "native",
+                format!("could not build Tokio runtime: {error}"),
+            )));
+            OWNERS.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
+    };
+
+    let corrosion_config = match corrosion_config(&config, &db_path) {
+        Ok(config) => config,
+        Err(error) => {
+            FAILED.fetch_add(1, Ordering::SeqCst);
+            let _ = ready_tx.send(Err(error));
+            OWNERS.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
+    };
+    let handle = match runtime.block_on(EmbeddedHandle::start(corrosion_config)) {
+        Ok(handle) => handle,
+        Err(error) => {
+            FAILED.fetch_add(1, Ordering::SeqCst);
+            let _ = ready_tx.send(Err(NativeError::new(
+                "native",
+                format!("embedded Corrosion startup failed: {error}"),
+            )));
+            OWNERS.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
+    };
+
+    let ready = Ready {
+        actor_id: handle.agent().actor_id().to_string(),
+        peer_address: handle
+            .peer_addr()
+            .map_or_else(|_| config.bind.clone(), |address| address.to_string()),
+        owner_threads: 1,
+        tokio_worker_threads: 2,
+    };
+    if let Ok(mut shared) = state.lock() {
+        shared.lifecycle = "ready".into();
+        shared.actor_id = Some(ready.actor_id.clone());
+        shared.peer_address = Some(ready.peer_address.clone());
+    }
+    RUNNING.fetch_add(1, Ordering::SeqCst);
+    if ready_tx.send(Ok(ready)).is_err() {
+        let _ =
+            runtime.block_on(handle.shutdown(Duration::from_millis(config.shutdown_timeout_ms)));
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        OWNERS.fetch_sub(1, Ordering::SeqCst);
+        return;
+    }
+
+    let mut shutdown_reply = None;
+    loop {
+        match command_rx.recv() {
+            Ok(Command::Status(reply)) => {
+                let fatal = handle.fatal_issue().map(str::to_owned);
+                if fatal.is_some() {
+                    if let Ok(mut shared) = state.lock() {
+                        shared.lifecycle = "fatal".into();
+                        shared.fatal.clone_from(&fatal);
+                    }
+                }
+                let snapshot = state.lock().ok().map(|shared| NativeStatus {
+                    state: shared.lifecycle.clone(),
+                    actor_id: shared.actor_id.clone(),
+                    peer_address: shared.peer_address.clone(),
+                    fatal: shared.fatal.clone(),
+                    queue_capacity: config.command_queue,
+                });
+                if let Some(snapshot) = snapshot {
+                    let _ = reply.send(snapshot);
+                }
+            }
+            Ok(Command::Shutdown(reply)) => {
+                shutdown_reply = reply;
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+
+    RUNNING.fetch_sub(1, Ordering::SeqCst);
+    CLOSING.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut shared) = state.lock() {
+        shared.lifecycle = "closing".into();
+    }
+    let shutdown_result = runtime
+        .block_on(handle.shutdown(Duration::from_millis(config.shutdown_timeout_ms)))
+        .map_err(|error| NativeError::new("unrecoverable", error.to_string()));
+    drop(runtime);
+    CLOSING.fetch_sub(1, Ordering::SeqCst);
+    if let Ok(mut shared) = state.lock() {
+        match &shutdown_result {
+            Ok(()) => shared.lifecycle = "closed".into(),
+            Err(error) => {
+                shared.lifecycle = "unrecoverable".into();
+                shared.fatal = Some(error.message.clone());
+            }
+        }
+    }
+    OWNERS.fetch_sub(1, Ordering::SeqCst);
+    if let Some(reply) = shutdown_reply {
+        let _ = reply.send(shutdown_result);
+    }
+}
+
+fn validate_config(config: &NativeConfig) -> Result<(), NativeError> {
+    if config.path.is_empty() {
+        return Err(NativeError::new(
+            "invalid_config",
+            "database path is required",
+        ));
+    }
+    if config.command_queue == 0 || config.command_queue > 65_536 {
+        return Err(NativeError::new(
+            "invalid_config",
+            "command_queue must be within 1..=65536",
+        ));
+    }
+    if config.startup_timeout_ms == 0 || config.shutdown_timeout_ms == 0 {
+        return Err(NativeError::new(
+            "invalid_config",
+            "timeouts must be positive",
+        ));
+    }
+    let tls_pair = (
+        config.tls_cert_file.is_some(),
+        config.tls_key_file.is_some(),
+    );
+    if tls_pair.0 != tls_pair.1 {
+        return Err(NativeError::new(
+            "invalid_config",
+            "TLS certificate and key must be configured together",
+        ));
+    }
+    let client_pair = (
+        config.tls_client_cert_file.is_some(),
+        config.tls_client_key_file.is_some(),
+    );
+    if client_pair.0 != client_pair.1 {
+        return Err(NativeError::new(
+            "invalid_config",
+            "mTLS client certificate and key must be configured together",
+        ));
+    }
+    if !config.trusted_overlay && !tls_pair.0 {
+        return Err(NativeError::new(
+            "invalid_config",
+            "TLS is required unless trusted_overlay is explicitly enabled",
+        ));
+    }
+    if config.max_mtu.is_some_and(|mtu| mtu < 1200) {
+        return Err(NativeError::new(
+            "invalid_config",
+            "max_mtu is below the QUIC minimum of 1200",
+        ));
+    }
+    Ok(())
+}
+
+fn canonical_database_path(path: &str) -> Result<PathBuf, NativeError> {
+    let path = Path::new(path);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| NativeError::new("invalid_config", error.to_string()))?
+            .join(path)
+    };
+    let parent = absolute
+        .parent()
+        .ok_or_else(|| NativeError::new("invalid_config", "database path has no parent"))?;
+    std::fs::create_dir_all(parent).map_err(|error| {
+        NativeError::new(
+            "invalid_config",
+            format!("cannot create database parent: {error}"),
+        )
+    })?;
+    let parent = parent.canonicalize().map_err(|error| {
+        NativeError::new(
+            "invalid_config",
+            format!("cannot canonicalize database parent: {error}"),
+        )
+    })?;
+    let file = absolute
+        .file_name()
+        .ok_or_else(|| NativeError::new("invalid_config", "database path has no filename"))?;
+    let canonical = parent.join(file);
+    if canonical.is_dir() {
+        return Err(NativeError::new(
+            "invalid_config",
+            "database path points to a directory",
+        ));
+    }
+    Ok(canonical)
+}
+
+fn corrosion_config(config: &NativeConfig, db_path: &Path) -> Result<Config, NativeError> {
+    let bind: SocketAddr = config
+        .bind
+        .parse()
+        .map_err(|_| NativeError::new("invalid_config", "invalid peer bind address"))?;
+    let mut builder = Config::builder()
+        .db_path(db_path.to_string_lossy().into_owned())
+        .gossip_addr(bind)
+        .bootstrap(config.bootstrap.clone())
+        .disable_gso(config.disable_gso)
+        .compression(config.compression)
+        .embedded();
+    if let Some(mtu) = config.max_mtu {
+        builder = builder.max_mtu(mtu);
+    }
+    if let Some(member_id) = config.member_id {
+        builder = builder.member_id(MemberId(member_id));
+    }
+    for schema_path in &config.schema_paths {
+        builder = builder.add_schema_path(schema_path.clone());
+    }
+    let mut built = builder
+        .build()
+        .map_err(|error| NativeError::new("invalid_config", error.to_string()))?;
+    built.db.cache_size_kib = -config.cache_size_kib.abs();
+    built.gossip.external_addr = config
+        .advertise
+        .as_deref()
+        .map(str::parse)
+        .transpose()
+        .map_err(|_| NativeError::new("invalid_config", "invalid advertised peer address"))?;
+    built.gossip.plaintext = config.trusted_overlay;
+    built.gossip.tls = match (&config.tls_cert_file, &config.tls_key_file) {
+        (Some(cert_file), Some(key_file)) => Some(TlsConfig {
+            cert_file: cert_file.into(),
+            key_file: key_file.into(),
+            ca_file: config.tls_ca_file.as_ref().map(Into::into),
+            insecure: config.tls_insecure,
+            client: match (&config.tls_client_cert_file, &config.tls_client_key_file) {
+                (Some(cert_file), Some(key_file)) => Some(TlsClientConfig {
+                    cert_file: cert_file.into(),
+                    key_file: key_file.into(),
+                }),
+                _ => None,
+            },
+        }),
+        _ => None,
+    };
+    Ok(built)
+}
+
+fn reservations() -> &'static Mutex<HashSet<String>> {
+    RESERVATIONS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn reserve(keys: &[String]) -> Result<(), NativeError> {
+    let mut reserved = reservations()
+        .lock()
+        .map_err(|_| NativeError::new("fatal", "native reservation lock poisoned"))?;
+    if let Some(key) = keys.iter().find(|key| reserved.contains(*key)) {
+        return Err(NativeError::new(
+            "already_open",
+            format!("native ownership already reserved for {key}"),
+        ));
+    }
+    reserved.extend(keys.iter().cloned());
+    drop(reserved);
+    Ok(())
+}
+
+#[derive(Debug, NifMap)]
+pub struct Counters {
+    pub resources: usize,
+    pub owners: usize,
+    pub running: usize,
+    pub closing: usize,
+    pub failed_startups: usize,
+    pub reservations: usize,
+}
+
+pub fn counters() -> Counters {
+    Counters {
+        resources: RESOURCES.load(Ordering::SeqCst),
+        owners: OWNERS.load(Ordering::SeqCst),
+        running: RUNNING.load(Ordering::SeqCst),
+        closing: CLOSING.load(Ordering::SeqCst),
+        failed_startups: FAILED.load(Ordering::SeqCst),
+        reservations: reservations().lock().map_or(0, |guard| guard.len()),
+    }
+}

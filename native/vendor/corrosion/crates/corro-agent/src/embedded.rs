@@ -1,6 +1,6 @@
 //! Programmatic lifecycle for the client-API-free Corrosion runtime.
 
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 use corro_types::{agent::Agent, config::Config};
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -15,11 +15,13 @@ pub struct EmbeddedHandle {
     shutdown_tx: mpsc::Sender<()>,
     tripwire_worker: JoinHandle<()>,
     critical_handles: Vec<JoinHandle<()>>,
+    pending_baseline: usize,
 }
 
 impl EmbeddedHandle {
     /// Start SQLite/CR-SQLite, SWIM, QUIC, broadcast, apply, and sync tasks.
     pub async fn start(config: Config) -> eyre::Result<Self> {
+        let pending_baseline = spawn::PENDING_HANDLES.load(Ordering::SeqCst);
         let (tripwire, worker, shutdown_tx) = Tripwire::new_simple();
         let tripwire_worker = tokio::spawn(worker);
         let (agent, _bookie, transport, critical_handles) =
@@ -31,6 +33,7 @@ impl EmbeddedHandle {
             shutdown_tx,
             tripwire_worker,
             critical_handles,
+            pending_baseline,
         })
     }
 
@@ -69,11 +72,30 @@ impl EmbeddedHandle {
                 handle.await.map_err(ShutdownError::Task)?;
             }
             self.agent.subs_manager().drop_handles().await;
+            self.await_task_quiescence().await;
             Ok(())
         };
         tokio::time::timeout(deadline, wait)
             .await
             .map_err(|_| ShutdownError::Timeout(deadline))?
+    }
+
+    async fn await_task_quiescence(&self) {
+        let mut previous = usize::MAX;
+        let mut stable_rounds = 0;
+        loop {
+            let pending = spawn::PENDING_HANDLES.load(Ordering::SeqCst);
+            if pending <= self.pending_baseline || stable_rounds >= 3 {
+                break;
+            }
+            if pending == previous {
+                stable_rounds += 1;
+            } else {
+                stable_rounds = 0;
+                previous = pending;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 }
 

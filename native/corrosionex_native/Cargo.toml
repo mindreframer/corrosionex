@@ -10,7 +10,10 @@ name = "corrosionex_native"
 crate-type = ["cdylib"]
 
 [dependencies]
+corro-agent = { path = "../vendor/corrosion/crates/corro-agent" }
+corro-types = { path = "../vendor/corrosion/crates/corro-types" }
 rustler = "=0.36.2"
+tokio = { version = "1.41", features = ["rt-multi-thread", "time", "sync"] }
 
 [lints.rust]
 unsafe_code = "deny"

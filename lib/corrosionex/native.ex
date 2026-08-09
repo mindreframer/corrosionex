@@ -9,4 +9,8 @@ defmodule Corrosionex.Native do
   def smoke, do: :erlang.nif_error(:nif_not_loaded)
   def translated_error, do: :erlang.nif_error(:nif_not_loaded)
   def contained_panic, do: :erlang.nif_error(:nif_not_loaded)
+  def node_open(_config), do: :erlang.nif_error(:nif_not_loaded)
+  def node_status(_resource, _timeout_ms), do: :erlang.nif_error(:nif_not_loaded)
+  def node_close(_resource), do: :erlang.nif_error(:nif_not_loaded)
+  def native_counters, do: :erlang.nif_error(:nif_not_loaded)
 end

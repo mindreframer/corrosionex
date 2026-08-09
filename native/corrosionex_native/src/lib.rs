@@ -1,6 +1,10 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use rustler::Atom;
+use std::time::Duration;
+
+use rustler::{Atom, Env, ResourceArc, Term};
+
+mod owner;
 
 mod atoms {
     rustler::atoms! {
@@ -40,4 +44,38 @@ fn contained_panic() -> (Atom, Atom, &'static str) {
     }
 }
 
-rustler::init!("Elixir.Corrosionex.Native");
+#[rustler::nif(schedule = "DirtyIo")]
+fn node_open(
+    env: Env<'_>,
+    config: owner::NativeConfig,
+) -> Result<(ResourceArc<owner::NodeResource>, owner::Ready), (String, String)> {
+    owner::open(env, config)
+}
+
+#[allow(clippy::needless_pass_by_value)]
+#[rustler::nif(schedule = "DirtyIo")]
+fn node_status(
+    resource: ResourceArc<owner::NodeResource>,
+    timeout_ms: u64,
+) -> Result<owner::NativeStatus, (String, String)> {
+    resource
+        .status(Duration::from_millis(timeout_ms))
+        .map_err(owner::NativeError::tuple)
+}
+
+#[allow(clippy::needless_pass_by_value)]
+#[rustler::nif(schedule = "DirtyIo")]
+fn node_close(resource: ResourceArc<owner::NodeResource>) -> Result<(), (String, String)> {
+    resource.close().map_err(owner::NativeError::tuple)
+}
+
+#[rustler::nif]
+fn native_counters() -> owner::Counters {
+    owner::counters()
+}
+
+fn load(env: Env<'_>, _load_info: Term<'_>) -> bool {
+    env.register::<owner::NodeResource>().is_ok()
+}
+
+rustler::init!("Elixir.Corrosionex.Native", load = load);

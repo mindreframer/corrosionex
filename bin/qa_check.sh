@@ -42,9 +42,15 @@ scripts/audit_vendor.py
 stage "Standalone manifest"
 metadata=$(cargo +1.89.0 metadata --locked --no-deps --format-version 1 --manifest-path native/corrosionex_native/Cargo.toml)
 printf '%s' "$metadata" | grep -q 'corrosionex_native'
-if printf '%s' "$metadata" | grep -qE '(/Users/.*/corrosion[/"]|/home/.*/corrosion[/"]|\.\./corrosion)'; then
-  echo "native manifest contains a sibling Corrosion dependency" >&2
-  exit 1
-fi
+printf '%s' "$metadata" | python3 -c '
+import json, os, sys
+root = os.path.realpath(os.getcwd())
+data = json.load(sys.stdin)
+for package in data["packages"]:
+    for dependency in package.get("dependencies", []):
+        path = dependency.get("path")
+        if path and not os.path.realpath(path).startswith(root + os.sep):
+            raise SystemExit("native manifest contains an external path dependency: " + path)
+'
 
 printf '\nAll Corrosionex QA checks passed.\n'

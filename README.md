@@ -2,7 +2,7 @@
 
 Corrosionex embeds Corrosion's eventually consistent CR-SQLite replication engine in an Elixir application through Rustler. One BEAM OS process owns SQLite, SWIM membership, QUIC replication, broadcast dissemination, and anti-entropy—there is no Corrosion executable, Port, HTTP API, PostgreSQL listener, or admin socket.
 
-> **0.1.0 is under roadmap implementation.** The current foundation exposes only native boundary smoke calls. Replica and SQL APIs are enabled after their lifecycle invariants are complete.
+> **0.1.0 is under roadmap implementation.** Supervised embedded replica lifecycle is available; the public SQL facade is enabled after its write and bounded-result invariants are complete.
 
 ## Consistency and ownership
 
@@ -18,7 +18,7 @@ def deps do
 end
 ```
 
-Supported release targets are GNU Linux x86-64, GNU Linux ARM64, and Apple Silicon macOS. See [native safety](docs/native-safety.md), [provenance](docs/provenance.md), and [security](SECURITY.md).
+Supported release targets are GNU Linux x86-64, GNU Linux ARM64, and Apple Silicon macOS. See [replica lifecycle](docs/lifecycle.md), [native safety](docs/native-safety.md), [provenance](docs/provenance.md), and [security](SECURITY.md).
 
 ## Development
 

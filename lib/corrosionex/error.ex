@@ -13,6 +13,7 @@ defmodule Corrosionex.Error do
           :invalid_config
           | :invalid_sql
           | :native
+          | :already_open
           | :not_ready
           | :closed
           | :busy
@@ -20,6 +21,7 @@ defmodule Corrosionex.Error do
           | :sqlite
           | :schema
           | :fatal
+          | :unrecoverable
           | :unsupported
 
   @type t :: %__MODULE__{
@@ -31,7 +33,26 @@ defmodule Corrosionex.Error do
         }
 
   @doc false
+  def invalid_config(message) do
+    %__MODULE__{category: :invalid_config, message: message, retryable: false}
+  end
+
+  @doc false
   def from_native(category, message) when is_atom(category) and is_binary(message) do
     {:error, %__MODULE__{category: category, message: message, retryable: false}}
+  end
+
+  def from_native(category, message) when is_binary(category) and is_binary(message) do
+    known =
+      ~w(invalid_config native already_open not_ready closed busy timeout sqlite schema fatal unrecoverable unsupported)a
+
+    atom = String.to_existing_atom(category)
+    category = if atom in known, do: atom, else: :native
+
+    {:error,
+     %__MODULE__{category: category, message: message, retryable: category in [:busy, :timeout]}}
+  rescue
+    ArgumentError ->
+      {:error, %__MODULE__{category: :native, message: message, retryable: false}}
   end
 end
