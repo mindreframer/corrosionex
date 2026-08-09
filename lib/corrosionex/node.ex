@@ -14,7 +14,17 @@ defmodule Corrosionex.Node do
 
   use GenServer
 
-  alias Corrosionex.{Commit, Config, Diagnostics, Error, Native, Result, SQL}
+  alias Corrosionex.{
+    Commit,
+    Config,
+    Diagnostics,
+    Error,
+    FatalPolicy,
+    Native,
+    Result,
+    SQL,
+    Telemetry
+  }
 
   @typedoc "A GenServer name accepted by OTP."
   @type name :: GenServer.name()
@@ -32,24 +42,34 @@ defmodule Corrosionex.Node do
   @doc "Returns the current bounded local lifecycle snapshot."
   @spec status(GenServer.server(), timeout()) :: {:ok, Diagnostics.t()} | {:error, Error.t()}
   def status(node, timeout \\ 5_000),
-    do: GenServer.call(node, {:status, timeout}, timeout + 1_000)
+    do:
+      Telemetry.span(:status, fn -> GenServer.call(node, {:status, timeout}, timeout + 1_000) end)
 
   @doc "Executes exactly one bounded read-only statement."
   def query(node, sql, params \\ [], options \\ []) do
     timeout = Keyword.get(options, :timeout, 5_000)
-    GenServer.call(node, {:query, sql, params, options}, timeout + 1_000)
+
+    Telemetry.span(:query, fn ->
+      GenServer.call(node, {:query, sql, params, options}, timeout + 1_000)
+    end)
   end
 
   @doc "Executes exactly one mutation through Corrosion's broadcastable write path."
   def execute(node, sql, params \\ [], options \\ []) do
     timeout = Keyword.get(options, :timeout, 5_000)
-    GenServer.call(node, {:execute, sql, params, options}, timeout + 1_000)
+
+    Telemetry.span(:execute, fn ->
+      GenServer.call(node, {:execute, sql, params, options}, timeout + 1_000)
+    end)
   end
 
   @doc "Executes a bounded ordered statement list in one Corrosion transaction."
   def transaction(node, statements, options \\ []) do
     timeout = Keyword.get(options, :timeout, 5_000)
-    GenServer.call(node, {:transaction, statements, options}, timeout + 1_000)
+
+    Telemetry.span(:transaction, fn ->
+      GenServer.call(node, {:transaction, statements, options}, timeout + 1_000)
+    end)
   end
 
   @doc "Returns a pull-based bounded stream owned by the calling process."
@@ -57,7 +77,9 @@ defmodule Corrosionex.Node do
     timeout = Keyword.get(options, :timeout, 5_000)
 
     with {:ok, cursor} <-
-           GenServer.call(node, {:stream_open, self(), sql, params, options}, timeout + 1_000) do
+           Telemetry.span(:stream_open, fn ->
+             GenServer.call(node, {:stream_open, self(), sql, params, options}, timeout + 1_000)
+           end) do
       {:ok,
        Stream.resource(
          fn -> {cursor, false, timeout} end,
@@ -69,17 +91,36 @@ defmodule Corrosionex.Node do
 
   @doc "Applies additive Corrosion schema SQL."
   def apply_schema(node, schema) do
-    GenServer.call(node, {:apply_schema, List.wrap(schema)}, 30_000)
+    Telemetry.span(:schema, fn ->
+      GenServer.call(node, {:apply_schema, List.wrap(schema)}, 30_000)
+    end)
   end
 
   @doc "Reloads all configured additive schema files."
-  def reload_schema(node), do: GenServer.call(node, :reload_schema, 30_000)
+  def reload_schema(node),
+    do: Telemetry.span(:schema_reload, fn -> GenServer.call(node, :reload_schema, 30_000) end)
+
+  @doc "Creates and atomically publishes a verified fresh-identity reseed snapshot."
+  def backup(node, path, timeout \\ 30_000)
+
+  def backup(node, path, timeout) when is_binary(path) and is_integer(timeout) and timeout > 0,
+    do:
+      Telemetry.span(:backup, fn ->
+        GenServer.call(node, {:backup, Path.expand(path), timeout}, timeout + 1_000)
+      end)
+
+  def backup(_node, _path, _timeout),
+    do:
+      {:error, %Error{category: :invalid_config, message: "backup path and timeout are invalid"}}
 
   @doc "Requests a bounded SWIM rejoin so normal Corrosion synchronization can refresh peers."
   def synchronize(node, timeout \\ 5_000)
 
   def synchronize(node, timeout) when is_integer(timeout) and timeout > 0,
-    do: GenServer.call(node, {:synchronize, timeout}, timeout + 1_000)
+    do:
+      Telemetry.span(:synchronize, fn ->
+        GenServer.call(node, {:synchronize, timeout}, timeout + 1_000)
+      end)
 
   def synchronize(_node, _timeout),
     do:
@@ -88,7 +129,7 @@ defmodule Corrosionex.Node do
   @doc "Returns `:ok` once native shutdown and owner-thread join complete."
   @spec close(GenServer.server(), timeout()) :: :ok | {:error, Error.t()}
   def close(node, timeout \\ 15_000) do
-    GenServer.call(node, :close, timeout)
+    Telemetry.span(:close, fn -> GenServer.call(node, :close, timeout) end)
   catch
     :exit, {:noproc, _} -> :ok
   end
@@ -121,6 +162,7 @@ defmodule Corrosionex.Node do
     with %Config{} = config <- Keyword.fetch!(options, :config),
          {:ok, native_config} <- Config.to_native(config),
          {:ok, {resource, ready}} <- native_open(native_config) do
+      Telemetry.lifecycle(:start, ready.actor_id, :ready)
       {:ok, %{resource: resource, ready: ready, config: config, closed?: false}}
     else
       {:error, %Error{} = error} -> {:stop, error}
@@ -137,6 +179,13 @@ defmodule Corrosionex.Node do
       end
 
     {:reply, reply, state}
+  end
+
+  def handle_call({:backup, path, timeout}, _from, state) do
+    case Native.node_backup(state.resource, path, timeout) do
+      {:ok, backup} -> {:reply, {:ok, backup}, state}
+      {:error, {category, message}} -> {:reply, Error.from_native(category, message), state}
+    end
   end
 
   def handle_call({:synchronize, timeout}, _from, state) do
@@ -245,14 +294,28 @@ defmodule Corrosionex.Node do
 
   def handle_call(:close, _from, state) do
     case Native.node_close(state.resource) do
-      {:ok, _result} -> {:stop, :normal, :ok, %{state | closed?: true}}
-      {:error, {category, message}} -> {:reply, Error.from_native(category, message), state}
+      {:ok, _result} ->
+        {:stop, :normal, :ok, %{state | closed?: true}}
+
+      {:error, {category, message}} ->
+        {:error, error} = translated = Error.from_native(category, message)
+
+        if error.category in [:fatal, :unrecoverable],
+          do: FatalPolicy.invoke(state.config.fatal_policy, error)
+
+        {:reply, translated, state}
     end
   end
 
   @impl true
-  def terminate(_reason, %{resource: resource, closed?: false}) do
+  def terminate(_reason, %{resource: resource, ready: ready, closed?: false}) do
     _ = Native.node_close(resource)
+    Telemetry.lifecycle(:stop, ready.actor_id, :stopped)
+    :ok
+  end
+
+  def terminate(_reason, %{ready: ready}) do
+    Telemetry.lifecycle(:stop, ready.actor_id, :stopped)
     :ok
   end
 
@@ -296,7 +359,7 @@ defmodule Corrosionex.Node do
   defp stream_next({_cursor, true, _timeout} = state), do: {:halt, state}
 
   defp stream_next({cursor, false, timeout}) do
-    case Native.stream_fetch(cursor, timeout) do
+    case Telemetry.span(:stream_fetch, fn -> Native.stream_fetch(cursor, timeout) end) do
       {:ok, native} ->
         rows = SQL.decode_rows(native.rows)
         state = {cursor, native.done, timeout}

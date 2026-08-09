@@ -32,6 +32,17 @@ defmodule Corrosionex do
   @doc "Reloads configured schema files."
   defdelegate reload_schema(node), to: Node
 
+  @doc "Creates an atomically published, verified fresh-identity backup."
+  defdelegate backup(node, path, timeout \\ 30_000), to: Node
+
+  @doc "Restores a verified reseed snapshot into a stopped destination."
+  def restore(%Corrosionex.Config{} = config, backup) when is_binary(backup) do
+    case Native.restore_database(Path.expand(config.path), Path.expand(backup)) do
+      {:ok, result} -> {:ok, result}
+      {:error, {category, message}} -> Corrosionex.Error.from_native(category, message)
+    end
+  end
+
   @doc "Requests a bounded membership rejoin and synchronization refresh."
   defdelegate synchronize(node, timeout \\ 5_000), to: Node
 

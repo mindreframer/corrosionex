@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    fs,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
@@ -17,6 +18,7 @@ use corro_types::{
     broadcast::{FocaCmd, FocaInput},
     config::{Config, TlsClientConfig, TlsConfig},
 };
+use rusqlite::{OpenFlags, OptionalExtension};
 use rustler::{Env, LocalPid, Monitor, NifMap, Resource, ResourceArc};
 
 use crate::sql::{CursorState, NativeBatch, NativeCommit, NativeQueryResult, NativeStatement};
@@ -74,6 +76,14 @@ pub struct NativeMember {
     pub state: String,
     pub ring: Option<u8>,
     pub last_sync: Option<String>,
+}
+
+#[derive(Clone, Debug, NifMap)]
+pub struct NativeBackup {
+    pub path: String,
+    pub bytes: u64,
+    pub source_actor_id: String,
+    pub restore_identity: String,
 }
 
 #[derive(Clone, Debug, NifMap)]
@@ -222,6 +232,12 @@ impl NodeResource {
             reply,
         })?;
         receive_result(receiver, timeout, "execute")
+    }
+
+    pub fn backup(&self, path: String, timeout: Duration) -> Result<NativeBackup, NativeError> {
+        let (reply, receiver) = mpsc::sync_channel(1);
+        self.submit(Command::Backup { path, reply })?;
+        receive_result(receiver, timeout, "backup")
     }
 
     pub fn synchronize(&self, timeout: Duration) -> Result<(), NativeError> {
@@ -392,6 +408,10 @@ enum Command {
     },
     Synchronize {
         reply: SyncSender<Result<(), NativeError>>,
+    },
+    Backup {
+        path: String,
+        reply: SyncSender<Result<NativeBackup, NativeError>>,
     },
     CursorOpen {
         id: u64,
@@ -707,6 +727,10 @@ fn owner_main(
                     .map_err(|error| NativeError::new("schema", error.to_string()));
                 let _ = reply.send(result);
             }
+            Ok(Command::Backup { path, reply }) => {
+                let result = create_backup(handle.agent(), &path);
+                let _ = reply.send(result);
+            }
             Ok(Command::Synchronize { reply }) => {
                 let result = runtime.block_on(async {
                     let (rejoin_tx, rejoin_rx) = tokio::sync::oneshot::channel();
@@ -804,6 +828,161 @@ fn owner_main(
     if let Some(reply) = shutdown_reply {
         let _ = reply.send(shutdown_result);
     }
+}
+
+fn create_backup(
+    agent: &corro_types::agent::Agent,
+    destination: &str,
+) -> Result<NativeBackup, NativeError> {
+    let destination = PathBuf::from(destination);
+    let parent = destination
+        .parent()
+        .ok_or_else(|| NativeError::new("invalid_config", "backup path has no parent"))?;
+    fs::create_dir_all(parent).map_err(|error| {
+        NativeError::new("backup", format!("cannot create backup parent: {error}"))
+    })?;
+    let staging = parent.join(format!(
+        ".corrosionex-backup-{}-{}",
+        std::process::id(),
+        NEXT_CURSOR_ID.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = fs::remove_file(&staging);
+    let connection = agent
+        .pool()
+        .dedicated()
+        .map_err(|error| NativeError::new("backup", error.to_string()))?;
+    connection
+        .execute("VACUUM INTO ?", [staging.to_string_lossy().as_ref()])
+        .map_err(|error| NativeError::new("backup", format!("SQLite backup failed: {error}")))?;
+    drop(connection);
+
+    sanitize_backup(&staging)?;
+    verify_database(&staging)?;
+    fs::rename(&staging, &destination)
+        .map_err(|error| NativeError::new("backup", format!("cannot publish backup: {error}")))?;
+    let bytes = fs::metadata(&destination)
+        .map_err(|error| NativeError::new("backup", error.to_string()))?
+        .len();
+    Ok(NativeBackup {
+        path: destination.to_string_lossy().into_owned(),
+        bytes,
+        source_actor_id: agent.actor_id().to_string(),
+        restore_identity: "fresh".into(),
+    })
+}
+
+fn sanitize_backup(path: &Path) -> Result<(), NativeError> {
+    let connection = rusqlite::Connection::open(path)
+        .and_then(corro_types::sqlite::CrConn::init)
+        .map_err(|error| NativeError::new("backup", format!("cannot open backup: {error}")))?;
+    let tables = connection
+        .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE '%__crsql_clock'",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(|error| NativeError::new("backup", error.to_string()))?;
+    let source_site: Option<Vec<u8>> = connection
+        .query_row(
+            "DELETE FROM crsql_site_id WHERE ordinal = 0 RETURNING site_id",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| NativeError::new("backup", error.to_string()))?;
+    if let Some(site_id) = source_site {
+        let ordinal: i64 = connection
+            .query_row(
+                "INSERT INTO crsql_site_id (site_id) VALUES (?) RETURNING ordinal",
+                [&site_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| NativeError::new("backup", error.to_string()))?;
+        for table in tables {
+            connection
+                .execute(
+                    &format!("UPDATE \"{table}\" SET site_id = ? WHERE site_id = 0"),
+                    [ordinal],
+                )
+                .map_err(|error| NativeError::new("backup", error.to_string()))?;
+        }
+    }
+    connection
+        .execute("DELETE FROM __corro_members", [])
+        .map_err(|error| NativeError::new("backup", error.to_string()))?;
+    let _ = connection.execute("DELETE FROM __corro_subs", []);
+    connection
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        .map_err(|error| NativeError::new("backup", error.to_string()))?;
+    Ok(())
+}
+
+fn verify_database(path: &Path) -> Result<(), NativeError> {
+    let connection = rusqlite::Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| NativeError::new("restore", format!("cannot open snapshot: {error}")))?;
+    let result: String = connection
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .map_err(|error| {
+            NativeError::new("restore", format!("snapshot verification failed: {error}"))
+        })?;
+    if result == "ok" {
+        Ok(())
+    } else {
+        Err(NativeError::new("restore", "snapshot quick_check failed"))
+    }
+}
+
+#[derive(Debug, NifMap)]
+pub struct NativeRestore {
+    pub path: String,
+    pub bytes: u64,
+    pub identity: String,
+}
+
+pub fn restore_database(destination: &str, backup: &str) -> Result<NativeRestore, NativeError> {
+    let destination = canonical_database_path(destination)?;
+    let keys = vec![format!("path:{}", destination.display())];
+    reserve(&keys)?;
+    let _guard = ReservationGuard { keys };
+    let backup = PathBuf::from(backup)
+        .canonicalize()
+        .map_err(|error| NativeError::new("restore", format!("cannot open backup: {error}")))?;
+    if destination == backup {
+        return Err(NativeError::new(
+            "invalid_config",
+            "backup and destination paths must differ",
+        ));
+    }
+    verify_database(&backup)?;
+    let staging = destination.with_extension(format!(
+        "restore-{}",
+        NEXT_CURSOR_ID.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = fs::remove_file(&staging);
+    fs::copy(&backup, &staging)
+        .map_err(|error| NativeError::new("restore", format!("cannot stage restore: {error}")))?;
+    fs::File::open(&staging)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| NativeError::new("restore", format!("cannot sync restore: {error}")))?;
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{suffix}", destination.display()));
+    }
+    fs::rename(&staging, &destination)
+        .map_err(|error| NativeError::new("restore", format!("cannot publish restore: {error}")))?;
+    let bytes = fs::metadata(&destination)
+        .map_err(|error| NativeError::new("restore", error.to_string()))?
+        .len();
+    Ok(NativeRestore {
+        path: destination.to_string_lossy().into_owned(),
+        bytes,
+        identity: "fresh".into(),
+    })
 }
 
 fn cursor_statement(cursor: &CursorState, limit: usize, offset: usize) -> NativeStatement {

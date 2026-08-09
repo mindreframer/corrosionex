@@ -34,7 +34,8 @@ defmodule Corrosionex.Config do
             idle_timeout_secs: 30,
             disable_gso: false,
             compression: false,
-            compression_level: 3
+            compression_level: 3,
+            fatal_policy: :report
 
   @type endpoint :: :inet.socket_address() | String.t()
   @type t :: %__MODULE__{
@@ -63,7 +64,8 @@ defmodule Corrosionex.Config do
           idle_timeout_secs: pos_integer(),
           disable_gso: boolean(),
           compression: boolean(),
-          compression_level: 1..22
+          compression_level: 1..22,
+          fatal_policy: :report | {module(), atom(), list()}
         }
 
   @doc false
@@ -167,10 +169,20 @@ defmodule Corrosionex.Config do
       config.compression_level not in 1..22 ->
         invalid("compression_level must be within 1..=22")
 
+      not valid_fatal_policy?(config.fatal_policy) ->
+        invalid("fatal_policy must be :report or {module, function, args}")
+
       true ->
         :ok
     end
   end
+
+  defp valid_fatal_policy?(:report), do: true
+
+  defp valid_fatal_policy?({module, function, args}),
+    do: is_atom(module) and is_atom(function) and is_list(args)
+
+  defp valid_fatal_policy?(_), do: false
 
   defp normalize_tls(nil) do
     {:ok,

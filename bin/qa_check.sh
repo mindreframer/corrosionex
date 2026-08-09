@@ -38,6 +38,7 @@ cargo +1.89.0 test --locked --manifest-path native/vendor/corrosion/Cargo.toml -
 stage "Source, path, and vendor audits"
 scripts/audit_source.sh
 scripts/audit_vendor.py
+scripts/audit_native.sh
 
 stage "Standalone manifest"
 metadata=$(cargo +1.89.0 metadata --locked --no-deps --format-version 1 --manifest-path native/corrosionex_native/Cargo.toml)

@@ -114,6 +114,27 @@ fn node_apply_schema(
 
 #[allow(clippy::needless_pass_by_value)]
 #[rustler::nif(schedule = "DirtyIo")]
+fn node_backup(
+    resource: ResourceArc<owner::NodeResource>,
+    path: String,
+    timeout_ms: u64,
+) -> Result<owner::NativeBackup, (String, String)> {
+    resource
+        .backup(path, Duration::from_millis(timeout_ms))
+        .map_err(owner::NativeError::tuple)
+}
+
+#[allow(clippy::needless_pass_by_value)]
+#[rustler::nif(schedule = "DirtyIo")]
+fn restore_database(
+    destination: String,
+    backup: String,
+) -> Result<owner::NativeRestore, (String, String)> {
+    owner::restore_database(&destination, &backup).map_err(owner::NativeError::tuple)
+}
+
+#[allow(clippy::needless_pass_by_value)]
+#[rustler::nif(schedule = "DirtyIo")]
 fn node_synchronize(
     resource: ResourceArc<owner::NodeResource>,
     timeout_ms: u64,

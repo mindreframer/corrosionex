@@ -31,6 +31,7 @@ defmodule Corrosionex.MixProject do
     [
       {:rustler, "~> 0.36.2", runtime: false},
       {:telemetry, "~> 1.4"},
+      {:exqlite, "~> 0.39", only: :test},
       {:ex_doc, "~> 0.40", only: :dev, runtime: false}
     ]
   end
@@ -39,7 +40,8 @@ defmodule Corrosionex.MixProject do
     [
       licenses: ["Apache-2.0"],
       links: %{"Source" => @source_url},
-      files: ~w(lib native/corrosionex_native/src native/corrosionex_native/Cargo.toml
+      files:
+        ~w(lib native/corrosionex_native/src native/corrosionex_native/build.rs native/corrosionex_native/Cargo.toml
                   native/corrosionex_native/Cargo.lock native/corrosionex_native/rust-toolchain.toml
                   native/vendor/corrosion priv docs LICENSE NOTICE CHANGELOG.md SECURITY.md README.md
                   mix.exs .formatter.exs)

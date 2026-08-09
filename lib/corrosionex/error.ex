@@ -20,6 +20,8 @@ defmodule Corrosionex.Error do
           | :timeout
           | :sqlite
           | :schema
+          | :backup
+          | :restore
           | :fatal
           | :unrecoverable
           | :unsupported
@@ -44,7 +46,7 @@ defmodule Corrosionex.Error do
 
   def from_native(category, message) when is_binary(category) and is_binary(message) do
     known =
-      ~w(invalid_config native already_open not_ready closed busy timeout sqlite schema fatal unrecoverable unsupported)a
+      ~w(invalid_config native already_open not_ready closed busy timeout sqlite schema backup restore fatal unrecoverable unsupported)a
 
     atom = String.to_existing_atom(category)
     category = if atom in known, do: atom, else: :native
