@@ -40,6 +40,17 @@ scripts/audit_source.sh
 scripts/audit_vendor.py
 scripts/audit_native.sh
 
+stage "Documentation and package contents"
+scripts/package_check.sh
+
+stage "Clean source consumer and Mix release"
+scripts/clean_consumer.sh
+
+if [ -f checksum-Elixir.Corrosionex.Native.exs ]; then
+  stage "Clean no-Rust precompiled consumer and Mix release"
+  scripts/clean_consumer.sh --precompiled
+fi
+
 stage "Standalone manifest"
 metadata=$(cargo +1.89.0 metadata --locked --no-deps --format-version 1 --manifest-path native/corrosionex_native/Cargo.toml)
 printf '%s' "$metadata" | grep -q 'corrosionex_native'

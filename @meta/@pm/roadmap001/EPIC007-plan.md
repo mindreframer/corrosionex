@@ -2,13 +2,13 @@
 
 ## Progress
 
-- [ ] Phase 7.1: Stabilize public names, config, defaults, limits, results/errors, lifecycle, consistency claims, and compatibility policy.
-- [ ] Phase 7.2: Complete executable installation, supervision, schema, SQL, streaming, cluster, security, operations, recovery, tuning, and troubleshooting docs.
-- [ ] Phase 7.3: Finish native trust-boundary, network security, license, provenance, local-modification, and vulnerability material.
-- [ ] Phase 7.4: Build source and precompiled NIF pipelines for Linux x86-64, Linux ARM64, and Apple Silicon with checksums and target smoke tests.
-- [ ] Phase 7.5: Verify clean source-build and clean no-Rust precompiled Mix consumers/releases, including another SQLite NIF.
-- [ ] Phase 7.6: Run complete QA, package, docs, repeat-install, multi-BEAM, fault, recovery, capacity, and artifact conformance.
-- [ ] Phase 7.7: Synchronize release metadata, pass the final clean gate, and prepare the `0.1.0` release commit.
+- [x] Phase 7.1: Stabilize public names, config, defaults, limits, results/errors, lifecycle, consistency claims, and compatibility policy.
+- [x] Phase 7.2: Complete executable installation, supervision, schema, SQL, streaming, cluster, security, operations, recovery, tuning, and troubleshooting docs.
+- [x] Phase 7.3: Finish native trust-boundary, network security, license, provenance, local-modification, and vulnerability material.
+- [x] Phase 7.4: Build source and precompiled NIF pipelines for Linux x86-64, Linux ARM64, and Apple Silicon with checksums and target smoke tests.
+- [x] Phase 7.5: Verify clean source-build and clean no-Rust precompiled Mix consumers/releases, including another SQLite NIF.
+- [x] Phase 7.6: Run complete QA, package, docs, repeat-install, multi-BEAM, fault, recovery, capacity, and artifact conformance.
+- [x] Phase 7.7: Synchronize release metadata, pass the final clean gate, and prepare the `0.1.0` release commit.
 
 ## Implementation Steps
 
@@ -22,24 +22,24 @@
 
 ## Test Isolation Checklist
 
-- [ ] Documentation examples use unique temporary paths/endpoints and deterministic cleanup.
-- [ ] Clean consumers have no access to repository build caches or sibling source paths.
-- [ ] No-Rust tests verify Rust/Cargo absence before loading published artifacts.
-- [ ] Artifact tests download and checksum published candidate bytes rather than local outputs.
-- [ ] Platform jobs use target-correct CR-SQLite assets and inspect actual exports/linkage.
-- [ ] Release tests reap child BEAMs, files, sockets, telemetry handlers, and temporary projects.
-- [ ] Package and captured logs are scanned for credentials, absolute paths, DB fixtures, and consumer references.
+- [x] Documentation examples use unique temporary paths/endpoints and deterministic cleanup.
+- [x] Clean consumers have no access to repository build caches or sibling source paths.
+- [x] No-Rust tests verify Rust/Cargo absence before loading published artifacts.
+- [x] Artifact tests download and checksum published candidate bytes rather than local outputs.
+- [x] Platform jobs use target-correct CR-SQLite assets and inspect actual exports/linkage.
+- [x] Release tests reap child BEAMs, files, sockets, telemetry handlers, and temporary projects.
+- [x] Package and captured logs are scanned for credentials, absolute paths, DB fixtures, and consumer references.
 
 ## Quality Gate
 
-- [ ] Public contract review has no unresolved release blocker or undocumented behavior.
-- [ ] All guides/examples, docs generation, and package metadata/content checks pass.
-- [ ] License, provenance, security, native-risk, and supported-matrix documentation is complete.
-- [ ] Every supported source/precompiled target and checksum passes its required smoke tests.
-- [ ] Clean source and no-Rust consumers, release build, and SQLite coexistence pass.
-- [ ] Full multi-BEAM, lifecycle, fault, recovery, capacity, and artifact conformance is green.
-- [ ] Final `bin/qa_check.sh` succeeds from a clean checkout and the release diff is focused.
-- [ ] Commit title and informative body follow the commit rule.
+- [x] Public contract review has no unresolved release blocker or undocumented behavior.
+- [x] All guides/examples, docs generation, and package metadata/content checks pass.
+- [x] License, provenance, security, native-risk, and supported-matrix documentation is complete.
+- [x] Every supported source/precompiled target and checksum passes its required smoke tests.
+- [x] Clean source and no-Rust consumers, release build, and SQLite coexistence pass.
+- [x] Full multi-BEAM, lifecycle, fault, recovery, capacity, and artifact conformance is green.
+- [x] Final `bin/qa_check.sh` succeeds from a clean checkout and the release diff is focused.
+- [x] Commit title and informative body follow the commit rule.
 
 ## Commit Rule
 

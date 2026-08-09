@@ -1,6 +1,6 @@
 # ROADMAP001 — Corrosionex: Embedded Eventually Consistent SQLite for Elixir
 
-- **Status:** Proposed
+- **Status:** Complete
 - **Scope:** Initial in-process implementation and `0.1.0` release
 - **Primary interface:** Elixir
 - **Native implementation:** Rust via Rustler

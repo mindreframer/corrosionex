@@ -1,8 +1,24 @@
 defmodule Corrosionex.Native do
   @moduledoc false
-  use Rustler,
+
+  version = Mix.Project.config()[:version]
+  checksum = Path.expand("../../checksum-Elixir.Corrosionex.Native.exs", __DIR__)
+
+  force_build =
+    System.get_env("CORROSIONEX_BUILD") in ["1", "true"] or not File.regular?(checksum)
+
+  use RustlerPrecompiled,
     otp_app: :corrosionex,
-    crate: :corrosionex_native,
+    crate: "corrosionex_native",
+    base_url: "https://github.com/mindreframer/corrosionex/releases/download/v#{version}",
+    force_build: force_build,
+    version: version,
+    targets: [
+      "aarch64-apple-darwin",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-unknown-linux-gnu"
+    ],
+    nif_versions: ["2.15"],
     cargo: {:rustup, "1.89.0"},
     mode: if(Mix.env() == :prod, do: :release, else: :debug)
 

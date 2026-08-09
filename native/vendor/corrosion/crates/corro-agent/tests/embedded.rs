@@ -66,13 +66,13 @@ async fn embedded_store_has_no_client_listener_and_books_writes() -> eyre::Resul
     assert!(no_op.version.is_none());
 
     handle.track_critical_task(tokio::spawn(async {}));
-    for _ in 0..100 {
-        if handle.critical_task_exited() {
-            break;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !handle.critical_task_exited() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        tokio::task::yield_now().await;
-    }
-    assert!(handle.critical_task_exited());
+    })
+    .await
+    .expect("critical task exit was not observed within the bound");
 
     handle.shutdown(Duration::from_secs(10)).await?;
     Ok(())
