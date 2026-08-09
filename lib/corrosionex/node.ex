@@ -75,6 +75,16 @@ defmodule Corrosionex.Node do
   @doc "Reloads all configured additive schema files."
   def reload_schema(node), do: GenServer.call(node, :reload_schema, 30_000)
 
+  @doc "Requests a bounded SWIM rejoin so normal Corrosion synchronization can refresh peers."
+  def synchronize(node, timeout \\ 5_000)
+
+  def synchronize(node, timeout) when is_integer(timeout) and timeout > 0,
+    do: GenServer.call(node, {:synchronize, timeout}, timeout + 1_000)
+
+  def synchronize(_node, _timeout),
+    do:
+      {:error, %Error{category: :invalid_config, message: "synchronize timeout must be positive"}}
+
   @doc "Returns `:ok` once native shutdown and owner-thread join complete."
   @spec close(GenServer.server(), timeout()) :: :ok | {:error, Error.t()}
   def close(node, timeout \\ 15_000) do
@@ -127,6 +137,13 @@ defmodule Corrosionex.Node do
       end
 
     {:reply, reply, state}
+  end
+
+  def handle_call({:synchronize, timeout}, _from, state) do
+    case Native.node_synchronize(state.resource, min(timeout, state.config.command_timeout)) do
+      {:ok, _} -> {:reply, :ok, state}
+      {:error, {category, message}} -> {:reply, Error.from_native(category, message), state}
+    end
   end
 
   def handle_call({:query, sql, params, options}, _from, state) do
@@ -316,8 +333,12 @@ defmodule Corrosionex.Node do
     %Diagnostics{
       state: lifecycle(native.state),
       actor_id: native.actor_id,
+      cluster_id: native.cluster_id,
       peer_address: native.peer_address,
-      fatal: native.fatal,
+      members: native.members,
+      gaps: native.gaps,
+      queues: %{commands: native.queue_size, p99_lag_seconds: native.p99_lag},
+      fatal: native.fatal || if(native.critical_task_exited, do: "critical native task exited"),
       resources: %{queue_capacity: native.queue_capacity}
     }
   end

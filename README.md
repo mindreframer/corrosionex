@@ -18,7 +18,7 @@ def deps do
 end
 ```
 
-Supported release targets are GNU Linux x86-64, GNU Linux ARM64, and Apple Silicon macOS. See [replica lifecycle](docs/lifecycle.md), [typed SQL and schemas](docs/sql.md), [native safety](docs/native-safety.md), [provenance](docs/provenance.md), and [security](SECURITY.md).
+Supported release targets are GNU Linux x86-64, GNU Linux ARM64, and Apple Silicon macOS. See [replica lifecycle](docs/lifecycle.md), [typed SQL and schemas](docs/sql.md), [clustering and consistency](docs/clustering.md), [native safety](docs/native-safety.md), [provenance](docs/provenance.md), and [security](SECURITY.md).
 
 ## Development
 

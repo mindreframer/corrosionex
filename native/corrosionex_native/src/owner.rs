@@ -13,7 +13,8 @@ use std::{
 
 use corro_agent::embedded::EmbeddedHandle;
 use corro_types::{
-    actor::MemberId,
+    actor::{ClusterId, MemberId},
+    broadcast::{FocaCmd, FocaInput},
     config::{Config, TlsClientConfig, TlsConfig},
 };
 use rustler::{Env, LocalPid, Monitor, NifMap, Resource, ResourceArc};
@@ -35,6 +36,7 @@ pub struct NativeConfig {
     pub path: String,
     pub bind: String,
     pub advertise: Option<String>,
+    pub client_bind: Option<String>,
     pub bootstrap: Vec<String>,
     pub schema_paths: Vec<String>,
     pub cache_size_kib: i64,
@@ -43,9 +45,12 @@ pub struct NativeConfig {
     pub shutdown_timeout_ms: u64,
     pub trusted_overlay: bool,
     pub member_id: Option<u16>,
+    pub cluster_id: u16,
     pub max_mtu: Option<u16>,
+    pub idle_timeout_secs: u32,
     pub disable_gso: bool,
     pub compression: bool,
+    pub compression_level: i32,
     pub tls_cert_file: Option<String>,
     pub tls_key_file: Option<String>,
     pub tls_ca_file: Option<String>,
@@ -63,11 +68,26 @@ pub struct Ready {
 }
 
 #[derive(Clone, Debug, NifMap)]
+pub struct NativeMember {
+    pub actor_id: String,
+    pub address: String,
+    pub state: String,
+    pub ring: Option<u8>,
+    pub last_sync: Option<String>,
+}
+
+#[derive(Clone, Debug, NifMap)]
 pub struct NativeStatus {
     pub state: String,
     pub actor_id: Option<String>,
     pub peer_address: Option<String>,
     pub fatal: Option<String>,
+    pub cluster_id: u16,
+    pub members: Vec<NativeMember>,
+    pub gaps: i64,
+    pub queue_size: u64,
+    pub p99_lag: Option<f64>,
+    pub critical_task_exited: bool,
     pub queue_capacity: usize,
 }
 
@@ -202,6 +222,12 @@ impl NodeResource {
             reply,
         })?;
         receive_result(receiver, timeout, "execute")
+    }
+
+    pub fn synchronize(&self, timeout: Duration) -> Result<(), NativeError> {
+        let (reply, receiver) = mpsc::sync_channel(1);
+        self.submit(Command::Synchronize { reply })?;
+        receive_result(receiver, timeout, "synchronize")
     }
 
     pub fn apply_schema(&self, statements: Vec<String>) -> Result<(), NativeError> {
@@ -364,6 +390,9 @@ enum Command {
         statements: Vec<String>,
         reply: SyncSender<Result<(), NativeError>>,
     },
+    Synchronize {
+        reply: SyncSender<Result<(), NativeError>>,
+    },
     CursorOpen {
         id: u64,
         state: CursorState,
@@ -518,6 +547,36 @@ fn owner_main(
         }
     };
 
+    if handle.agent().cluster_id().0 != config.cluster_id {
+        let persisted = runtime.block_on(async {
+            let connection = handle
+                .agent()
+                .pool()
+                .write_priority()
+                .await
+                .map_err(|error| error.to_string())?;
+            connection
+                .execute(
+                    "INSERT OR REPLACE INTO __corro_state (key, value) VALUES ('cluster_id', ?)",
+                    [config.cluster_id],
+                )
+                .map_err(|error| error.to_string())?;
+            drop(connection);
+            Ok::<_, String>(())
+        });
+        if let Err(error) = persisted {
+            let _ = ready_tx.send(Err(NativeError::new(
+                "native",
+                format!("could not persist cluster identity: {error}"),
+            )));
+            let _ = runtime
+                .block_on(handle.shutdown(Duration::from_millis(config.shutdown_timeout_ms)));
+            OWNERS.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
+        handle.agent().set_cluster_id(ClusterId(config.cluster_id));
+    }
+
     let ready = Ready {
         actor_id: handle.agent().actor_id().to_string(),
         peer_address: handle
@@ -545,18 +604,53 @@ fn owner_main(
     loop {
         match command_rx.recv() {
             Ok(Command::Status(reply)) => {
-                let fatal = handle.fatal_issue().map(str::to_owned);
+                let fatal = handle.fatal_issue().map(str::to_owned).or_else(|| {
+                    handle
+                        .critical_task_exited()
+                        .then(|| "critical native task exited".to_owned())
+                });
                 if fatal.is_some() {
                     if let Ok(mut shared) = state.lock() {
                         shared.lifecycle = "fatal".into();
                         shared.fatal.clone_from(&fatal);
                     }
                 }
+                let members = {
+                    let members = handle.agent().members().read();
+                    members
+                        .states
+                        .iter()
+                        .map(|(actor_id, member)| NativeMember {
+                            actor_id: actor_id.to_string(),
+                            address: member.addr.to_string(),
+                            state: "known".into(),
+                            ring: member.ring,
+                            last_sync: member.last_sync_ts.map(|timestamp| timestamp.to_string()),
+                        })
+                        .collect()
+                };
+                let gaps = runtime.block_on(async {
+                    let connection = handle.agent().pool().read().await.ok()?;
+                    connection
+                        .query_row(
+                            "SELECT COALESCE(SUM(end - start + 1), 0) FROM __corro_bookkeeping_gaps",
+                            [],
+                            |row| row.get::<_, i64>(0),
+                        )
+                        .ok()
+                });
+                let tracker = handle.agent().metrics_tracker();
                 let snapshot = state.lock().ok().map(|shared| NativeStatus {
                     state: shared.lifecycle.clone(),
                     actor_id: shared.actor_id.clone(),
                     peer_address: shared.peer_address.clone(),
                     fatal: shared.fatal.clone(),
+                    cluster_id: handle.agent().cluster_id().0,
+                    members,
+                    gaps: gaps.unwrap_or_default(),
+                    queue_size: tracker.queue_size(),
+                    p99_lag: tracker.quantile_lag(0.99),
+                    critical_task_exited: handle.critical_task_exited(),
                     queue_capacity: config.command_queue,
                 });
                 if let Some(snapshot) = snapshot {
@@ -611,6 +705,22 @@ fn owner_main(
                         statements,
                     ))
                     .map_err(|error| NativeError::new("schema", error.to_string()));
+                let _ = reply.send(result);
+            }
+            Ok(Command::Synchronize { reply }) => {
+                let result = runtime.block_on(async {
+                    let (rejoin_tx, rejoin_rx) = tokio::sync::oneshot::channel();
+                    handle
+                        .agent()
+                        .tx_foca()
+                        .send(FocaInput::Cmd(FocaCmd::Rejoin(rejoin_tx)))
+                        .await
+                        .map_err(|_| NativeError::new("closed", "membership runtime is closed"))?;
+                    rejoin_rx
+                        .await
+                        .map_err(|_| NativeError::new("closed", "membership response was closed"))?
+                        .map_err(|error| NativeError::new("native", error.to_string()))
+                });
                 let _ = reply.send(result);
             }
             Ok(Command::CursorOpen {
@@ -757,6 +867,18 @@ fn validate_config(config: &NativeConfig) -> Result<(), NativeError> {
             "max_mtu is below the QUIC minimum of 1200",
         ));
     }
+    if config.idle_timeout_secs == 0 {
+        return Err(NativeError::new(
+            "invalid_config",
+            "peer idle timeout must be positive",
+        ));
+    }
+    if !(1..=22).contains(&config.compression_level) {
+        return Err(NativeError::new(
+            "invalid_config",
+            "compression level must be within 1..=22",
+        ));
+    }
     Ok(())
 }
 
@@ -828,6 +950,17 @@ fn corrosion_config(config: &NativeConfig, db_path: &Path) -> Result<Config, Nat
         .map(str::parse)
         .transpose()
         .map_err(|_| NativeError::new("invalid_config", "invalid advertised peer address"))?;
+    built.gossip.client_addr = config
+        .client_bind
+        .as_deref()
+        .map(str::parse)
+        .transpose()
+        .map_err(|_| NativeError::new("invalid_config", "invalid peer client bind address"))?
+        .unwrap_or(corro_types::config::DEFAULT_GOSSIP_CLIENT_ADDR);
+    built.gossip.idle_timeout_secs = config.idle_timeout_secs;
+    if let Some(compression) = built.gossip.compression.as_mut() {
+        compression.level = config.compression_level;
+    }
     built.gossip.plaintext = config.trusted_overlay;
     built.gossip.tls = match (&config.tls_cert_file, &config.tls_key_file) {
         (Some(cert_file), Some(key_file)) => Some(TlsConfig {

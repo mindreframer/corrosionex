@@ -114,6 +114,17 @@ fn node_apply_schema(
 
 #[allow(clippy::needless_pass_by_value)]
 #[rustler::nif(schedule = "DirtyIo")]
+fn node_synchronize(
+    resource: ResourceArc<owner::NodeResource>,
+    timeout_ms: u64,
+) -> Result<(), (String, String)> {
+    resource
+        .synchronize(Duration::from_millis(timeout_ms))
+        .map_err(owner::NativeError::tuple)
+}
+
+#[allow(clippy::needless_pass_by_value)]
+#[rustler::nif(schedule = "DirtyIo")]
 fn node_stream_open(
     env: Env<'_>,
     resource: ResourceArc<owner::NodeResource>,

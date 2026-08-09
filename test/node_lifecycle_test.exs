@@ -69,6 +69,17 @@ defmodule Corrosionex.NodeLifecycleTest do
     assert :ok = Node.close(node)
   end
 
+  test "persists configured cluster identity across a preserved restart" do
+    config = %{config!("cluster-id") | cluster_id: 42}
+    assert {:ok, node} = Node.start_link(config)
+    assert {:ok, %{cluster_id: 42}} = Node.status(node)
+    actor = Node.status(node) |> elem(1) |> Map.fetch!(:actor_id)
+    assert :ok = Node.close(node)
+    assert {:ok, restarted} = Node.start_link(config)
+    assert {:ok, %{cluster_id: 42, actor_id: ^actor}} = Node.status(restarted)
+    assert :ok = Node.close(restarted)
+  end
+
   test "abrupt owner death triggers resource monitor cancellation" do
     assert {:ok, node} = Node.start_link(config!("owner-death"))
     Process.unlink(node)

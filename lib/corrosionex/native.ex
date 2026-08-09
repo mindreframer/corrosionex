@@ -18,6 +18,7 @@ defmodule Corrosionex.Native do
 
   def node_execute(_resource, _statements, _timeout_ms), do: :erlang.nif_error(:nif_not_loaded)
   def node_apply_schema(_resource, _statements), do: :erlang.nif_error(:nif_not_loaded)
+  def node_synchronize(_resource, _timeout_ms), do: :erlang.nif_error(:nif_not_loaded)
 
   def node_stream_open(_resource, _owner_pid, _statement, _timeout_ms, _batch_rows, _max_bytes),
     do: :erlang.nif_error(:nif_not_loaded)

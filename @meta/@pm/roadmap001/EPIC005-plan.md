@@ -2,13 +2,13 @@
 
 ## Progress
 
-- [ ] Phase 5.1: Complete validated/redacted bind, advertise, client, bootstrap, identity, transport, compression, TLS, and mTLS configuration.
-- [ ] Phase 5.2: Expose actor, cluster, members, membership state, gaps, queue/lag, fatal state, and bounded sync diagnostics.
-- [ ] Phase 5.3: Build isolated independent-BEAM fixtures whose database traffic uses real kernel UDP/QUIC only.
-- [ ] Phase 5.4: Prove standalone operation, two/three-node formation, bidirectional writes, transaction propagation, and eventual equality.
-- [ ] Phase 5.5: Prove deterministic concurrent conflict convergence and document owner-keyed complete-state republication.
-- [ ] Phase 5.6: Prove late join, preserved restart, fresh identity, temporary unreachability, healing, bootstrap refresh, and anti-entropy catch-up.
-- [ ] Phase 5.7: Pass the epic gate, verify real transport facts and every convergence criterion, and prepare the focused commit.
+- [x] Phase 5.1: Complete validated/redacted bind, advertise, client, bootstrap, identity, transport, compression, TLS, and mTLS configuration.
+- [x] Phase 5.2: Expose actor, cluster, members, membership state, gaps, queue/lag, fatal state, and bounded sync diagnostics.
+- [x] Phase 5.3: Build isolated independent-BEAM fixtures whose database traffic uses real kernel UDP/QUIC only.
+- [x] Phase 5.4: Prove standalone operation, two/three-node formation, bidirectional writes, transaction propagation, and eventual equality.
+- [x] Phase 5.5: Prove deterministic concurrent conflict convergence and document owner-keyed complete-state republication.
+- [x] Phase 5.6: Prove late join, preserved restart, fresh identity, temporary unreachability, healing, bootstrap refresh, and anti-entropy catch-up.
+- [x] Phase 5.7: Pass the epic gate, verify real transport facts and every convergence criterion, and prepare the focused commit.
 
 ## Implementation Steps
 
@@ -22,23 +22,23 @@
 
 ## Test Isolation Checklist
 
-- [ ] Every child BEAM has a unique node name, cookie, data directory, schema path, and UDP endpoint.
-- [ ] Test teardown reaps all child processes and owned files even after assertion failure.
-- [ ] Readiness/convergence uses bounded polling with status/member/version diagnostics, not fixed sleeps.
-- [ ] Normal scenarios avoid write conflicts by assigning row ownership explicitly.
-- [ ] Conflict scenarios synchronize their partition/write/heal boundaries explicitly.
-- [ ] TLS fixtures are test-only, unique where needed, and never printed unredacted.
-- [ ] Assertions prove no shared database file or Erlang message transports changes.
+- [x] Every child BEAM has a unique node name, cookie, data directory, schema path, and UDP endpoint.
+- [x] Test teardown reaps all child processes and owned files even after assertion failure.
+- [x] Readiness/convergence uses bounded polling with status/member/version diagnostics, not fixed sleeps.
+- [x] Normal scenarios avoid write conflicts by assigning row ownership explicitly.
+- [x] Conflict scenarios synchronize their partition/write/heal boundaries explicitly.
+- [x] TLS fixtures are test-only, unique where needed, and never printed unredacted.
+- [x] Assertions prove no shared database file or Erlang message transports changes.
 
 ## Quality Gate
 
-- [ ] Peer configuration, security validation, and secret-redaction tests pass.
-- [ ] Membership/health/sync APIs return stable bounded data.
-- [ ] Standalone and two/three-BEAM convergence suites pass over real QUIC.
-- [ ] Conflict, late-join, preserved/fresh restart, isolation/healing, and catch-up tests pass.
-- [ ] Owner-oriented data-model documentation is executable and accurate.
-- [ ] `bin/qa_check.sh` is green and the diff adds no consensus, business placement, or client server.
-- [ ] Commit title and informative body follow the commit rule.
+- [x] Peer configuration, security validation, and secret-redaction tests pass.
+- [x] Membership/health/sync APIs return stable bounded data.
+- [x] Standalone and two/three-BEAM convergence suites pass over real QUIC.
+- [x] Conflict, late-join, preserved/fresh restart, isolation/healing, and catch-up tests pass.
+- [x] Owner-oriented data-model documentation is executable and accurate.
+- [x] `bin/qa_check.sh` is green and the diff adds no consensus, business placement, or client server.
+- [x] Commit title and informative body follow the commit rule.
 
 ## Commit Rule
 

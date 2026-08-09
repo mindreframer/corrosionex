@@ -12,6 +12,7 @@ defmodule Corrosionex.Config do
   defstruct path: nil,
             bind: nil,
             advertise: nil,
+            client_bind: nil,
             bootstrap: [],
             schema_paths: [],
             cache_size_kib: 65_536,
@@ -30,14 +31,17 @@ defmodule Corrosionex.Config do
             member_id: nil,
             cluster_id: 0,
             max_mtu: nil,
+            idle_timeout_secs: 30,
             disable_gso: false,
-            compression: false
+            compression: false,
+            compression_level: 3
 
   @type endpoint :: :inet.socket_address() | String.t()
   @type t :: %__MODULE__{
           path: Path.t(),
           bind: endpoint(),
           advertise: endpoint() | nil,
+          client_bind: endpoint() | nil,
           bootstrap: [String.t()],
           schema_paths: [Path.t()],
           cache_size_kib: pos_integer(),
@@ -56,8 +60,10 @@ defmodule Corrosionex.Config do
           member_id: 0..65_535 | nil,
           cluster_id: 0..65_535,
           max_mtu: 1200..65_535 | nil,
+          idle_timeout_secs: pos_integer(),
           disable_gso: boolean(),
-          compression: boolean()
+          compression: boolean(),
+          compression_level: 1..22
         }
 
   @doc false
@@ -66,6 +72,7 @@ defmodule Corrosionex.Config do
     with :ok <- validate_positive(config),
          {:ok, bind} <- endpoint(config.bind, :bind),
          {:ok, advertise} <- optional_endpoint(config.advertise, :advertise),
+         {:ok, client_bind} <- optional_endpoint(config.client_bind, :client_bind),
          :ok <- validate_security(config),
          :ok <- validate_transport(config),
          {:ok, tls} <- normalize_tls(config.tls) do
@@ -74,6 +81,7 @@ defmodule Corrosionex.Config do
          path: Path.expand(config.path),
          bind: bind,
          advertise: advertise,
+         client_bind: client_bind,
          bootstrap: config.bootstrap,
          schema_paths: Enum.map(config.schema_paths, &Path.expand/1),
          cache_size_kib: config.cache_size_kib,
@@ -82,9 +90,12 @@ defmodule Corrosionex.Config do
          shutdown_timeout_ms: config.shutdown_timeout,
          trusted_overlay: config.trusted_overlay,
          member_id: config.member_id,
+         cluster_id: config.cluster_id,
          max_mtu: config.max_mtu,
+         idle_timeout_secs: config.idle_timeout_secs,
          disable_gso: config.disable_gso,
          compression: config.compression,
+         compression_level: config.compression_level,
          tls_cert_file: tls.cert_file,
          tls_key_file: tls.key_file,
          tls_ca_file: tls.ca_file,
@@ -149,6 +160,12 @@ defmodule Corrosionex.Config do
 
       config.cluster_id not in 0..65_535 ->
         invalid("cluster_id must be within 0..=65535")
+
+      not is_integer(config.idle_timeout_secs) or config.idle_timeout_secs <= 0 ->
+        invalid("idle_timeout_secs must be a positive integer")
+
+      config.compression_level not in 1..22 ->
+        invalid("compression_level must be within 1..=22")
 
       true ->
         :ok

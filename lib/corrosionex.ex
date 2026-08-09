@@ -32,6 +32,9 @@ defmodule Corrosionex do
   @doc "Reloads configured schema files."
   defdelegate reload_schema(node), to: Node
 
+  @doc "Requests a bounded membership rejoin and synchronization refresh."
+  defdelegate synchronize(node, timeout \\ 5_000), to: Node
+
   @doc false
   @spec native_smoke() :: {:ok, map()} | {:error, Corrosionex.Error.t()}
   def native_smoke do
