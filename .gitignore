@@ -24,5 +24,6 @@ corrosionex-*.tar
 
 # Native source-build outputs are recreated deterministically.
 /native/corrosionex_native/target/
+/native/vendor/corrosion/target/
 /priv/native/
 

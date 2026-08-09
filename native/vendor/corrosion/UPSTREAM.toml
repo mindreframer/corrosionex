@@ -1,0 +1,25 @@
+repository = "https://github.com/superfly/corrosion.git"
+revision = "04e9bf2cb7de8516d0ae7631c3e7809601b0b7f5"
+license = "Apache-2.0"
+imported_at = "2026-08-09"
+strategy = "package-owned source snapshot with embedding-only patch ledger"
+
+[crsqlite."aarch64-apple-darwin"]
+path = "crates/corro-types/crsqlite-darwin-aarch64.dylib"
+sha256 = "407f8aebd989668ded23a02edb6881cc78335bc10a6f22a4ceed5664c1ebc3fe"
+supported = true
+
+[crsqlite."x86_64-apple-darwin"]
+path = "crates/corro-types/crsqlite-darwin-x86_64.dylib"
+sha256 = "9c5af27eb4ac2fef1b284bdb89639c13bf38733243821b7550b83a9799861a59"
+supported = false
+
+[crsqlite."aarch64-unknown-linux-gnu"]
+path = "crates/corro-types/crsqlite-linux-aarch64.so"
+sha256 = "1b0ce0fefd8bb09754591c7f0a65cf12a2bf01ddbcafd879eed91e34966c6936"
+supported = true
+
+[crsqlite."x86_64-unknown-linux-gnu"]
+path = "crates/corro-types/crsqlite-linux-x86_64.so"
+sha256 = "885c5ab5a36796612217f3f53cb0c180632e6cfcc1ef5947fcf473fdd8caaea1"
+supported = true

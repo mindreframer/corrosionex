@@ -27,8 +27,17 @@ cargo +1.89.0 clippy --locked --manifest-path native/corrosionex_native/Cargo.to
 stage "Rust tests"
 cargo +1.89.0 test --locked --manifest-path native/corrosionex_native/Cargo.toml
 
-stage "Source and path audit"
+stage "Embedded Corrosion format and checks"
+cargo +1.89.0 fmt --all --manifest-path native/vendor/corrosion/Cargo.toml -- --check
+cargo +1.89.0 check --locked --manifest-path native/vendor/corrosion/Cargo.toml -p corro-agent
+cargo +1.89.0 clippy --locked --manifest-path native/vendor/corrosion/Cargo.toml -p corro-agent --lib --tests -- -D warnings
+
+stage "Embedded Corrosion core tests"
+cargo +1.89.0 test --locked --manifest-path native/vendor/corrosion/Cargo.toml -p corro-agent --test embedded
+
+stage "Source, path, and vendor audits"
 scripts/audit_source.sh
+scripts/audit_vendor.py
 
 stage "Standalone manifest"
 metadata=$(cargo +1.89.0 metadata --locked --no-deps --format-version 1 --manifest-path native/corrosionex_native/Cargo.toml)

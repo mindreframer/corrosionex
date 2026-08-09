@@ -2,13 +2,13 @@
 
 ## Progress
 
-- [ ] Phase 2.1: Establish the pinned self-contained Corrosion source subtree, licenses, drift check, and local-diff ledger.
-- [ ] Phase 2.2: Extract reusable read and broadcastable transaction behavior from HTTP-specific modules.
-- [ ] Phase 2.3: Make HTTP, PostgreSQL, admin, telemetry-listener, Consul, and template client APIs absent in embedded config/startup.
-- [ ] Phase 2.4: Add programmatic embedded start, readiness, fatal observation, cancellation, task ownership, and shutdown.
-- [ ] Phase 2.5: Isolate or disable executable-owned global tasks, signals, allocators, tracing installation, metrics listeners, and wait logic.
-- [ ] Phase 2.6: Verify local SQL, broadcast generation, schema, sockets, task failure, partial startup, and clean shutdown in Rust tests.
-- [ ] Phase 2.7: Pass the epic gate, audit every embedding change, and prepare the focused commit.
+- [x] Phase 2.1: Establish the pinned self-contained Corrosion source subtree, licenses, drift check, and local-diff ledger.
+- [x] Phase 2.2: Extract reusable read and broadcastable transaction behavior from HTTP-specific modules.
+- [x] Phase 2.3: Make HTTP, PostgreSQL, admin, telemetry-listener, Consul, and template client APIs absent in embedded config/startup.
+- [x] Phase 2.4: Add programmatic embedded start, readiness, fatal observation, cancellation, task ownership, and shutdown.
+- [x] Phase 2.5: Isolate or disable executable-owned global tasks, signals, allocators, tracing installation, metrics listeners, and wait logic.
+- [x] Phase 2.6: Verify local SQL, broadcast generation, schema, sockets, task failure, partial startup, and clean shutdown in Rust tests.
+- [x] Phase 2.7: Pass the epic gate, audit every embedding change, and prepare the focused commit.
 
 ## Implementation Steps
 
@@ -22,23 +22,23 @@
 
 ## Test Isolation Checklist
 
-- [ ] Every agent test uses a unique database path and dynamic UDP endpoint.
-- [ ] No test binds a client-facing TCP endpoint or relies on Corrosion logs for readiness.
-- [ ] Broadcast assertions use owned test receivers and do not depend on timing sleeps.
-- [ ] Task-failure tests use explicit injected completion/failure points.
-- [ ] Shutdown tests account for tasks, pools, endpoints, files, and CR-SQLite temporary artifacts.
-- [ ] Inherited Corrosion tests do not share global path/port state.
-- [ ] No test depends on a sibling Corrosion checkout after import.
+- [x] Every agent test uses a unique database path and dynamic UDP endpoint.
+- [x] No test binds a client-facing TCP endpoint or relies on Corrosion logs for readiness.
+- [x] Broadcast assertions use owned test receivers and do not depend on timing sleeps.
+- [x] Task-failure tests use explicit injected completion/failure points.
+- [x] Shutdown tests account for tasks, pools, endpoints, files, and CR-SQLite temporary artifacts.
+- [x] Inherited Corrosion tests do not share global path/port state.
+- [x] No test depends on a sibling Corrosion checkout after import.
 
 ## Quality Gate
 
-- [ ] Provenance drift and local-diff reports are complete and expected.
-- [ ] Store extraction preserves timestamp/bookkeeper/commit/broadcast ordering.
-- [ ] Embedded startup exposes only peer QUIC networking.
-- [ ] Programmatic readiness, fatal state, cancellation, and shutdown tests pass.
-- [ ] Process-global safety scans pass for embedded paths.
-- [ ] `bin/qa_check.sh` is green and the diff contains no Elixir SQL API or protocol rewrite.
-- [ ] Commit title and informative body follow the commit rule.
+- [x] Provenance drift and local-diff reports are complete and expected.
+- [x] Store extraction preserves timestamp/bookkeeper/commit/broadcast ordering.
+- [x] Embedded startup exposes only peer QUIC networking.
+- [x] Programmatic readiness, fatal state, cancellation, and shutdown tests pass.
+- [x] Process-global safety scans pass for embedded paths.
+- [x] `bin/qa_check.sh` is green and the diff contains no Elixir SQL API or protocol rewrite.
+- [x] Commit title and informative body follow the commit rule.
 
 ## Commit Rule
 
